@@ -1,0 +1,47 @@
+diff --git a/firmware/application/external/external.cmake b/firmware/application/external/external.cmake
+index c4bfe946..55292675 100644
+--- a/firmware/application/external/external.cmake
++++ b/firmware/application/external/external.cmake
+@@ -1,4 +1,9 @@
+ set(EXTCPPSRC
++
++	#tetra_dv (portapack-dv)
++	external/tetra_dv/main.cpp
++	external/tetra_dv/ui_tetra_dv.cpp
++
+ 	#afsk_rx   16 byte
+ 	external/afsk_rx/main.cpp
+ 	external/afsk_rx/ui_afsk_rx.cpp
+@@ -449,6 +454,7 @@ set(EXTCPPSRC
+ )
+ 
+ set(EXTAPPLIST
++	tetra_dv
+ 	afsk_rx
+ 	calculator
+ 	font_viewer
+diff --git a/firmware/baseband/CMakeLists.txt b/firmware/baseband/CMakeLists.txt
+index 303cbc16..e8877a7b 100644
+--- a/firmware/baseband/CMakeLists.txt
++++ b/firmware/baseband/CMakeLists.txt
+@@ -957,8 +957,20 @@ set(MODE_CPPSRC
+ 	${HACKRF_PATH}/firmware/libopencm3/lib/lpc43xx/timer.c
+ 	${HACKRF_PATH}/firmware/libopencm3/lib/lpc43xx/i2c.c
+ )
++# TETRA firmware: SD over USB is a built-in app, its M4 image goes into the firmware
++if(TETRA_FIRMWARE)
++	set(add_to_firmware_saved ${add_to_firmware})
++	set(add_to_firmware TRUE)
++endif()
+ DeclareTargets(PUSB sd_over_usb)
++if(TETRA_FIRMWARE)
++	set(add_to_firmware ${add_to_firmware_saved})
++endif()
++
++
+ 
++### Digital voice images (portapack-dv), before the images are combined
++include(${CMAKE_SOURCE_DIR}/../firmware-dv/baseband/dv.cmake)
+ 
+ ### HackRF "factory" firmware
+ 

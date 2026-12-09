@@ -1,0 +1,483 @@
+/*
+ * Tetra DV view (M0): TETRA receiver screen for the portapack-dv TETRA baseband (image PTDV).
+ *   cell, signal level and quality, the call being played (group in big digits, name, timeslot, duration, who
+ *   talks, voice level), active groups, last calls; buttons Grupos / Buscar / Ajustes.
+ * Finds the control carrier by itself (power sweep, then a BSCH on the strongest carriers) and follows only the
+ * groups chosen in the groups screen. Frequency and groups are kept on the SD card (SETTINGS/tetra_dv.ini);
+ * group names come from /TETRA/grupos.txt ("1001=Grupo A", one per line).
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#ifndef __UI_TETRA_DV_H__
+#define __UI_TETRA_DV_H__
+
+#include "ui.hpp"
+#include "ui_navigation.hpp"
+#include "ui_receiver.hpp"
+#include "ui_geomap.hpp"
+#include "ui_freq_field.hpp"
+#include "app_settings.hpp"
+#include "radio_state.hpp"
+#include "message.hpp"
+#include "../../../../../firmware-dv/common/tetra_status.hpp"
+
+using namespace ui;
+
+namespace ui::external_app::tetra_dv {
+
+static constexpr int MAX_GROUPS = 32;   // groups to follow (the M4's filter_gssi + filter_more)
+static constexpr int LIST_GROUPS = 40;  // groups in the groups screen (seen ones kept on the SD card)
+static constexpr int PAGE_GROUPS = 9;   // check boxes per page
+static constexpr int MAX_NAMES = 48;    // names from /TETRA/grupos.txt
+static constexpr int HISTORY = 2;
+
+// what the screen shows, filled from the M4 status and the M0's own state
+struct TetraModel {
+    bool synced{false}, searching{false};
+    std::string search_text{};
+    uint8_t search_pct{0};
+    uint16_t mcc{0}, mnc{0};
+    uint8_t cc{0};
+    uint16_t la{0};
+    const char* cell_name{nullptr};   // from /TETRA/celulas.txt by LA
+    int16_t cell_id{-1};              // as other cells list it among their neighbours (-1 = not known)
+    uint32_t freq{0};
+    int32_t afc_hz{0};
+    int16_t power_db10{-1200};
+    uint8_t quality{0};
+    bool playing{false};
+    uint32_t gssi{0}, party{0};
+    bool priv{false};                 // a private call: priv_a calls priv_b
+    uint32_t priv_a{0}, priv_b{0};
+    uint8_t marker{0}, tn{0};
+    uint32_t secs{0};
+    uint16_t voice{0};
+    std::string filter_text{};
+    uint8_t n_nb{0};
+    uint32_t follow_hz{0};   // the call is on this traffic carrier (0 = on the control carrier)
+    uint32_t act_gssi[8]{};
+    uint8_t act_marker[8]{}, act_flags[8]{};   // flags: 1 encrypted or data, 2 playing, 4 not chosen, 8 private
+    struct Past { uint8_t hh, mm; uint32_t gssi, secs; bool priv; } past[HISTORY]{};
+    int n_past{0};
+};
+
+struct GroupName { uint32_t gssi; char name[14]; };
+
+// base of the screen's cards: repainted only when what they show changed
+class TetraCard : public Widget {
+   public:
+    TetraCard(Rect r, const TetraModel& m, const GroupName* names, const int& n_names)
+        : Widget{r}, m_{m}, names_{names}, n_names_{n_names} {}
+    void update() {
+        const uint32_t k = key();
+        if (k != key_) { key_ = k; set_dirty(); }
+    }
+
+   protected:
+    virtual uint32_t key() const = 0;
+    const char* name_of(uint32_t g) const;
+    static uint32_t mix(uint32_t h, uint32_t v) { return (h ^ v) * 16777619U; }
+    const TetraModel& m_;
+    const GroupName* names_;
+    const int& n_names_;
+    uint32_t key_{0xFFFFFFFFU};
+};
+
+class TopStatus : public TetraCard {
+   public:
+    using TetraCard::TetraCard;
+    uint32_t key() const override { return (m_.synced ? 1U : 0U) | (m_.searching ? 2U : 0U); }
+    void paint(Painter& p) override;
+};
+class CellCard : public TetraCard {
+   public:
+    using TetraCard::TetraCard;
+    uint32_t key() const override;
+    void paint(Painter& p) override;
+};
+class SignalCard : public TetraCard {
+   public:
+    using TetraCard::TetraCard;
+    uint32_t key() const override;
+    void paint(Painter& p) override;
+};
+class CallCard : public TetraCard {
+   public:
+    using TetraCard::TetraCard;
+    uint32_t key() const override;
+    void paint(Painter& p) override;
+};
+class ActiveCard : public TetraCard {
+   public:
+    using TetraCard::TetraCard;
+    uint32_t key() const override;
+    void paint(Painter& p) override;
+};
+class HistoryCard : public TetraCard {
+   public:
+    using TetraCard::TetraCard;
+    uint32_t key() const override;
+    void paint(Painter& p) override;
+};
+
+// INFO screen data: the cell's control data and the positions (LIP) heard, filled by the main view
+struct TetraInfo {
+    bool synced{false};
+    uint16_t mcc{0}, mnc{0}, la{0}, services{0};
+    uint8_t cc{0}, rxlev_min{0}, txpwr_max{0}, cck{0}, quality{0};
+    uint32_t main_hz{0}, freq{0};
+    int16_t power_db10{-1200};
+    int32_t afc_hz{0};
+    uint32_t res_enc{0}, res_clear{0}, sig_good{0}, sig_bad{0}, priv_seen{0}, sds_count{0}, lip_count{0};
+    uint8_t syscode{0}, opt_flag{0};
+    // channel map: this carrier's 4 timeslots (live, from the AACH) and the calls allocated on other carriers
+    uint32_t map_hz{0};
+    uint8_t slot_state[4]{0xFF, 0xFF, 0xFF, 0xFF}, slot_priv[4]{};
+    uint32_t slot_gssi[4]{}, slot_party[4]{};
+    struct Alloc { uint32_t hz, gssi; uint8_t ts, priv, age_s; } alloc[6]{};   // ts: bit 3 = TN1 .. bit 0 = TN4
+    int n_alloc{0};
+    uint16_t resel{0};
+    uint16_t hyper_cck{0}, subclass{0};
+    uint32_t opt_val{0};
+    struct Nb { uint32_t hz; uint16_t la; uint8_t id; } nb[8]{};
+    int n_nb{0};
+    static constexpr int MAX_POS = 64;   // terminals kept (Mayhem's GeoMap shows 30 of them)
+    struct Pos { uint32_t issi; int32_t lat, lon; uint8_t hh, mm, err, vel, dir; uint32_t at_s; } pos[MAX_POS]{};   // micro-degrees
+    uint32_t now_s{0};                   // seconds running (the positions' ages)
+    // the group of each terminal, learnt when it talks in one
+    static constexpr int MAX_IG = 128;
+    struct IssiGroup { uint32_t issi, gssi; } ig[MAX_IG]{};
+    int n_ig{0};
+    uint32_t chosen[32]{};               // the groups marked (for "Mis grupos")
+    uint32_t group_of(uint32_t issi) const {
+        for (int k = 0; k < n_ig; k++) if (ig[k].issi == issi) return ig[k].gssi;
+        return 0;
+    }
+    int n_pos{0};
+    uint32_t seq{0};   // changes whenever something shown changes
+};
+
+class InfoPanel : public Widget {
+   public:
+    InfoPanel(Rect r, const TetraInfo& i)
+        : Widget{r}, i_{i} {}
+    void set_page(int p) { page_ = p; set_dirty(); }
+    int page() const { return page_; }
+    void update() { if (i_.seq != key_) { key_ = i_.seq; set_dirty(); } }
+    void paint(Painter& p) override;
+
+   private:
+    const TetraInfo& i_;
+    int page_{0};
+    uint32_t key_{0xFFFFFFFFU};
+};
+
+class TetraInfoView : public View {
+   public:
+    // the map settings live in the main view (kept on the SD card): zoom, filter, maximum age
+    TetraInfoView(NavigationView& nav, const TetraInfo& info, uint8_t* map_zoom, int32_t* map_filter, uint32_t* map_age);
+    bool map_open() const { return map_ != nullptr; }
+    void open_map();
+    void update_map();
+    void focus() override { button_cell.focus(); }
+    std::string title() const override { return "Info TETRA"; };
+    void refresh() {
+        panel_.update();
+        if (map_) *map_zoom_ = map_->osm_zoom();
+        if (map_ && (info_.lip_count != map_lip_ || info_.now_s / 30U != map_age_)) update_map();
+    }
+
+   private:
+    NavigationView& nav_;
+    const TetraInfo& info_;
+    InfoPanel panel_;
+    GeoMapView* map_{nullptr};
+    uint8_t* map_zoom_;                // OSM zoom of the map, kept (SD card) for the next time
+    int32_t* map_filter_saved_;
+    uint32_t* map_age_saved_;
+    uint32_t map_lip_{0}, map_age_{0};
+    int32_t map_filter_{0};            // 0 all, 1 the marked groups, else that group
+    bool shown(uint32_t issi) const;
+    Text text_map{{UI_POS_X(0), 244, 5 * 8, 16}, "Mapa:"};
+    OptionsField field_map{{UI_POS_X(6), 244}, 12, {{"todos", 0}, {"mis grupos", 1}}};
+    // how old a position may be to be drawn (0: all, also the ones from before this start)
+    OptionsField field_age{{UI_POS_X(20), 244}, 7, {{"10 min", 600}, {"1 hora", 3600}, {"todas", 0}}};
+    uint32_t map_max_age_{3600};
+    Button button_cell{{2, 266, 57, 36}, "CELULA"};
+    Button button_map{{61, 266, 57, 36}, "CANAL"};
+    Button button_sec{{120, 266, 58, 36}, "SEGUR"};
+    Button button_pos{{180, 266, 58, 36}, "POSIC"};
+};
+
+// Groups screen: a check box per known group (chosen ones first, then the most recently seen)
+class TetraGroupsView : public View {
+   public:
+    TetraGroupsView(NavigationView& nav, const uint32_t* known, int n_known, const uint32_t* chosen,
+                    const GroupName* names, int n_names, bool filter_on, std::function<void(const uint32_t*, bool)> on_done);
+    void focus() override;
+    std::string title() const override { return "Grupos TETRA"; };
+
+   private:
+    NavigationView& nav_;
+    std::function<void(const uint32_t*, bool)> on_done_;   // the groups marked, filter on
+    uint32_t groups_[LIST_GROUPS]{};
+    bool on_[LIST_GROUPS]{};
+    std::string labels_[LIST_GROUPS]{};
+    int n_{0}, page_{0};
+    bool filling_{false};   // show_page sets the boxes: not a user change
+    Text text_help{{UI_POS_X(0), 0, screen_width, 16}, "Marca los grupos a escuchar:"};
+    Checkbox checks_[PAGE_GROUPS];   // placed in the constructor, reused by every page
+    Text text_none{{UI_POS_X(0), 3 * 16, screen_width, 16}, ""};
+    Text text_page{{UI_POS_X(0), 244, screen_width, 16}, ""};
+    Button button_prev{{2, 266, 40, 36}, "<"};
+    Button button_all{{46, 266, 72, 36}, "Oir todos"};
+    Button button_ok{{122, 266, 72, 36}, "Filtrar"};
+    Button button_next{{198, 266, 40, 36}, ">"};
+    void show_page(int page);
+    void keep_page();
+    void finish(bool all);
+};
+
+// Settings: receiver gains and the cell search
+class TetraSettingsView : public View {
+   public:
+    TetraSettingsView(NavigationView& nav, bool auto_search, uint32_t lo, uint32_t hi, uint8_t* priv_mode, uint8_t* wake,
+                      std::function<void(bool, uint32_t, uint32_t)> on_done);
+    void focus() override;
+    std::string title() const override { return "Ajustes TETRA"; };
+
+   private:
+    NavigationView& nav_;
+    std::function<void(bool, uint32_t, uint32_t)> on_done_;
+    Text text_amp{{UI_POS_X(0), 2, 17 * 8, 16}, "Amplificador RF:"};
+    Text text_lna{{UI_POS_X(0), 22, 17 * 8, 16}, "LNA:"};
+    Text text_vga{{UI_POS_X(0), 42, 17 * 8, 16}, "VGA:"};
+    RFAmpField field_rf_amp{{18 * 8, 2}};
+    LNAGainField field_lna{{18 * 8, 22}};
+    VGAGainField field_vga{{18 * 8, 42}};
+    Checkbox check_auto{{UI_POS_X(0), 62}, 20, "Busqueda automatica"};
+    Text text_band{{UI_POS_X(0), 90, screen_width, 16}, "Banda de busqueda:"};
+    // TETRA band plan (downlink): value = lo * 1000 + hi in MHz, 0 = typed by hand
+    OptionsField field_plan{{UI_POS_X(0), 108}, 26,
+                            {{"Personalizada", 0},
+                             {"390-395 Emergencias", 390395},
+                             {"395-400 Civil", 395400},
+                             {"390-400 Emerg.+Civil", 390400},
+                             {"420-430 (410-430)", 420430},
+                             {"460-470 (450-470)", 460470},
+                             {"915-921 (870-921)", 915921},
+                             {"851-866 America (800)", 851866},
+                             {"370-380 (350-380)", 370380}}};
+    NumberField field_lo{{UI_POS_X(2), 128}, 3, {100, 999}, 1, ' '};
+    Text text_to{{UI_POS_X(7), 128, 16, 16}, "a"};
+    NumberField field_hi{{UI_POS_X(10), 128}, 3, {100, 999}, 1, ' '};
+    Text text_mhz{{UI_POS_X(15), 128, 4 * 8, 16}, "MHz"};
+    // screen: switched off after a time without keys (or never), brightness when the board can set it
+    Text text_screen{{UI_POS_X(0), 158, 16 * 8, 16}, "Apagar pantalla:"};
+    OptionsField field_screen{{UI_POS_X(17), 158}, 9,
+                              {{"nunca", 0}, {"15 s", 2}, {"30 s", 3}, {"1 min", 4}, {"3 min", 5},
+                               {"5 min", 6}, {"10 min", 7}, {"1 hora", 8}}};
+    Text text_bright{{UI_POS_X(0), 180, 16 * 8, 16}, "Brillo:"};
+    NumberField field_bright{{UI_POS_X(17), 180}, 2, {1, 99}, 1, ' '};
+    Text text_bright_fixed{{UI_POS_X(17), 180, 8 * 8, 16}, "fijo"};
+    Text text_priv{{UI_POS_X(0), 202, 10 * 8, 16}, "Privadas:"};
+    OptionsField field_priv{{UI_POS_X(10), 202}, 14, {{"no", 0}, {"de mis grupos", 1}, {"todas", 2}}};
+    Text text_wake{{UI_POS_X(0), 224, 20 * 8, 16}, "Encender en llamada:"};
+    OptionsField field_wake{{UI_POS_X(21), 224}, 2, {{"no", 0}, {"si", 1}}};
+    Text text_info{{UI_POS_X(0), 246, screen_width, 16}, "Nombres: /TETRA/grupos.txt"};
+    bool setting_plan_{false};
+    Button button_ok{{68, 266, 104, 32}, "Aceptar"};
+};
+
+class TetraDvView : public View {
+   public:
+    TetraDvView(NavigationView& nav);
+    ~TetraDvView();
+
+    void focus() override;
+    std::string title() const override { return "TETRA"; };
+
+   private:
+    void on_status(tetra_dv_status_t& s);
+    void on_frame();
+    void load_lsp(tetra_dv_status_t& s);
+    void load_names();
+    static int load_name_file(const std::filesystem::path& path, GroupName* out, int max);
+    static constexpr int MAX_CELL_NAMES = 24;
+    GroupName cell_names_[MAX_CELL_NAMES]{};   // "LA=name"
+    int n_cell_names_{0};
+    const char* cell_name(uint16_t la) const;
+    // cell identifier of each main carrier, from the neighbour lists (the serving cell's own is not broadcast)
+    struct CellId { uint32_t hz; uint8_t id; };
+    static constexpr int MAX_IDS = 32;
+    CellId ids_[MAX_IDS]{};
+    bool ids_dirty_{false};
+    void note_id(uint32_t hz, uint8_t id);
+    int cell_id_of(uint32_t hz) const;
+    void note_group(uint32_t g);
+    void apply_filter();
+    void save();
+    void update_cards();
+    void tune(uint32_t f, bool keep_cell = false);
+    void start_search();
+    void end_call();
+
+    NavigationView& nav_;
+    RxRadioState radio_state_{0 /* keep frequency */, 1750000 /* filter */, 3072000 /* sampling */};
+    app_settings::SettingsManager settings_{"rx_tetra_dv", app_settings::Mode::RX};
+
+    // kept on the SD card
+    uint32_t saved_freq_{0};
+    std::string saved_groups_{};
+    std::string saved_seen_{};                // groups seen, most recent first (kept across power losses)
+    std::string saved_cells_{};               // control cells used: "390525000:12,..." (main carrier:times)
+    std::string saved_cellids_{};             // cell identifiers heard in neighbour lists: "390525000:11,..."
+    std::string saved_members_{};             // individual SSIs heard in the chosen groups, most recent first
+    bool filter_on_{true};                    // off: every group heard, the marked ones kept for later
+    uint8_t priv_mode_{1};                    // private calls: 0 no, 1 of members of the chosen groups, 2 all
+    uint8_t wake_call_{1};
+    uint8_t map_zoom_{12};                    // the map's OSM zoom, as left
+    int32_t map_filter_{0};                   // the map shows: 0 all, 1 the marked groups, else that group
+    uint32_t map_age_{3600};                  // the map's maximum age (s), 0 all                    // a call played switches the screen on (off again after the set time)
+    uint32_t search_lo_{390000000}, search_hi_{400000000};
+    bool auto_search_{true};
+    // receiver gains, volume and screen: Mayhem saves the gains only when the app is left, never in this firmware
+    // (declared before store_, which loads them: a later member initializer would overwrite what was loaded)
+    uint8_t saved_lna_{0xFF}, saved_vga_{0xFF}, saved_amp_{0xFF}, saved_volume_{0xFF};
+    uint8_t saved_screen_{0xFF}, saved_bright_{0xFF};   // screen off: 0 never, else backlight_timeout_t + 1
+    SettingsStore store_{
+        "tetra_dv"sv,
+        {{"freq"sv, &saved_freq_},
+         {"groups"sv, &saved_groups_},
+         {"seen"sv, &saved_seen_},
+         {"cells"sv, &saved_cells_},
+         {"members"sv, &saved_members_},
+         {"cellids"sv, &saved_cellids_},
+         {"privadas"sv, &priv_mode_},
+         {"filter_on"sv, &filter_on_},
+         {"wake_call"sv, &wake_call_},
+         {"map_zoom"sv, &map_zoom_},
+         {"map_filter"sv, &map_filter_},
+         {"map_age"sv, &map_age_},
+         {"search_lo"sv, &search_lo_},
+         {"search_hi"sv, &search_hi_},
+         {"auto_search"sv, &auto_search_},
+         {"lna"sv, &saved_lna_},
+         {"vga"sv, &saved_vga_},
+         {"rx_amp"sv, &saved_amp_},
+         {"volume"sv, &saved_volume_},
+         {"screen_off"sv, &saved_screen_},
+         {"brightness"sv, &saved_bright_}}};
+
+    tetra_dv_status_t* m4_status_{nullptr};   // the M4's struct (to write the filter and the retune counter)
+    uint32_t seen_[LIST_GROUPS]{};            // groups seen, most recent first
+    uint32_t chosen_[MAX_GROUPS]{};           // groups to follow (0 = empty; all empty = every clear call)
+    uint32_t retune_seq_{0};
+    GroupName names_[MAX_NAMES]{};
+    int n_names_{0};
+    TetraModel model_{};
+    uint32_t call_frames_{0};
+    uint32_t frames_running_{0};
+    bool seen_dirty_{false};
+    uint32_t frames_since_save_{0};
+    uint32_t radio_check_{0}, radio_dirty_{0};
+    void check_radio();
+    // members of the chosen groups (talkers heard in them): their private calls can be played
+    static constexpr int MAX_MEMBERS = 32;
+    uint32_t members_[MAX_MEMBERS]{};
+    bool members_dirty_{false};
+    uint8_t priv_sent_{0xFF}, wake_saved_{0xFF}, map_zoom_saved_{0xFF};
+    int32_t map_filter_sent_{-1};
+    uint32_t map_age_sent_{0xFFFFFFFFU};
+    void note_member(uint32_t ssi);
+    void push_members();
+    // private calls seen: /TETRA/privadas.txt (time, caller, called), repeated D-SETUPs once
+    uint32_t priv_seen_{0}, priv_log_a_{0}, priv_log_b_{0}, priv_log_frames_{0};
+    void log_private(const tetra_dv_status_t& s);
+
+    // cell search
+    enum class Search : uint8_t { Track, Power, Verify, Neigh, Follow };
+    Search search_{Search::Track};
+    uint32_t frames_no_cell_{0};
+    uint32_t scan_f_{0};
+    int wait_{0};
+    float power_min_{0};
+    struct Cand { uint32_t f; float p; };
+    Cand cand_[8]{};
+    int n_cand_{0}, i_cand_{0};
+    uint32_t verify_frames_{0}, bsch_base_{0};
+    uint32_t redirect_to_{0}, redirect_failed_{0};   // jump to the cell's main carrier (SYSINFO), once
+    // neighbour cells of the serving cell (D-NWRK-BROADCAST, merged: the network rotates them)
+    struct Nb { uint32_t hz; uint16_t la; float p; uint8_t id; };
+    static constexpr int MAX_NB = 16;
+    Nb nb_[MAX_NB]{};
+    int n_nb_{0}, i_nb_{0};
+    uint32_t nb_seq_seen_{0}, nb_cell_hz_{0};
+    uint32_t weak_frames_{0}, since_nscan_{0}, serving_f_{0};
+    float serving_p_{0};
+    bool sweep_after_verify_{false};
+    // trunking: following a group call on another carrier of the cell
+    uint32_t alloc_seen_{0}, control_f_{0}, follow_frames_{0}, follow_alive_{0};
+    uint8_t follow_um_{0};
+    uint32_t back_gssi_{0}, back_frames_{0};   // the call just left: its repeated D-SETUPs are ignored for 8 s
+    void follow_end();
+    void follow_clear();
+    // cells used before: tried first by a search (BUSCAR, signal lost), then the whole band
+    struct Used { uint32_t hz, n; };
+    static constexpr int MAX_USED = 6;
+    Used used_[MAX_USED]{};
+    uint32_t used_noted_f_{0}, synced_frames_{0};
+    void note_cell(uint32_t hz);
+    void search_known(bool with_neighbours);
+    // spectrum search: one 2 MHz wide shot per MHz of the band
+    uint32_t shot_lo_{0}, shot_seq_{0}, shot_wait_{0};
+    void add_cand(uint32_t f, float p);
+    void end_spectrum();
+
+    RxFrequencyField field_frequency{{UI_POS_X(0), 0}, nav_};
+    AudioVolumeField field_volume{{screen_width - 2 * 8, 0}};
+    TopStatus top_{{104, 0, 104, 16}, model_, names_, n_names_};
+    // the view is 240 x 304 (Mayhem's status bar is above it)
+    CellCard cell_{{2, 18, 236, 40}, model_, names_, n_names_};
+    SignalCard signal_{{2, 60, 236, 36}, model_, names_, n_names_};
+    CallCard call_{{2, 98, 236, 94}, model_, names_, n_names_};
+    ActiveCard active_{{2, 194, 236, 38}, model_, names_, n_names_};
+    HistoryCard history_{{2, 234, 236, 24}, model_, names_, n_names_};
+    Button button_groups{{2, 266, 57, 36}, "GRUPOS"};
+    Button button_search{{61, 266, 57, 36}, "BUSCAR"};
+    Button button_info{{120, 266, 58, 36}, "INFO"};
+    Button button_settings{{180, 266, 58, 36}, "AJUSTES"};
+    // INFO screen
+    TetraInfo info_{};
+    TetraInfoView* info_view_{nullptr};
+    uint32_t sds_r_{0};
+    bool sds_r_set_{false};
+    void on_sds(const tetra_dv_status_t::Sds& e);
+    void fill_info(const tetra_dv_status_t& s);
+    void load_positions();
+    uint32_t alloc_map_seen_{0}, alloc_tick_{0};
+    bool was_asleep_{false};
+
+    MessageHandlerRegistration message_handler_status{
+        Message::ID::FIFOData,
+        [this](Message* const p) {
+            const auto message = static_cast<const FIFODataMessage*>(p);
+            auto* s = reinterpret_cast<tetra_dv_status_t*>(const_cast<int8_t*>(message->data));
+            if (s && s->magic == TETRA_DV_MAGIC) this->on_status(*s);
+        }};
+
+    MessageHandlerRegistration message_handler_frame_sync{
+        Message::ID::DisplayFrameSync,
+        [this](const Message* const) { this->on_frame(); }};
+
+    // frequency from the USB shell (setfreq)
+    MessageHandlerRegistration message_handler_freqchg{
+        Message::ID::FreqChangeCommand,
+        [this](Message* const p) {
+            const auto message = static_cast<const FreqChangeCommandMessage*>(p);
+            this->field_frequency.set_value(message->freq);
+        }};
+};
+
+}  // namespace ui::external_app::tetra_dv
+
+#endif /*__UI_TETRA_DV_H__*/

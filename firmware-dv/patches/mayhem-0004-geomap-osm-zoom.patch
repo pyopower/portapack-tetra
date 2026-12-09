@@ -1,0 +1,23 @@
+diff --git a/firmware/application/ui/ui_geomap.hpp b/firmware/application/ui/ui_geomap.hpp
+index e980766e..1a129689 100644
+--- a/firmware/application/ui/ui_geomap.hpp
++++ b/firmware/application/ui/ui_geomap.hpp
+@@ -448,6 +448,9 @@ class GeoMapBase : public Widget {
+      * used). set_zoom() takes any value on that scale. */
+     int16_t zoom() const { return map_zoom; }
+     void set_zoom(int16_t zoom);
++    // OSM tile zoom (the wheel's steps with /OSM tiles): to open a map at a given detail and to keep it
++    uint8_t osm_zoom() const { return map_osm_zoom; }
++    void set_osm_zoom(uint8_t z) { map_osm_zoom = z; if (has_osm) set_osm_max_zoom(true); update_zoom(); }
+ 
+     float center_lat() const { return lat_; }
+     float center_lon() const { return lon_; }
+@@ -583,6 +586,8 @@ class GeoMapView : public View {
+     MapMarkerStored store_marker(GeoMarker& marker);
+ 
+     void update_tag(const std::string tag);
++    uint8_t osm_zoom() const { return geomap.osm_zoom(); }
++    void set_osm_zoom(uint8_t z) { geomap.set_osm_zoom(z); }
+ 
+    private:
+     NavigationView& nav_;

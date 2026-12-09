@@ -1,0 +1,6 @@
+[submodule "mbelib-neo"]
+	path = mbelib-neo
+	url = https://github.com/arancormonk/mbelib-neo.git
+[submodule "mayhem"]
+	path = mayhem
+	url = https://github.com/portapack-mayhem/mayhem-firmware.git

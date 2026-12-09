@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flasheador TETRA · PortaPack</title>
+<style>
+  :root { --bg:#0d1016; --card:#181c24; --edge:#3c465a; --txt:#e6e6e6; --dim:#8c96a5; --green:#28d25a; --cyan:#3cc8f0;
+          --orange:#ff8c00; --red:#f03c32; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--dim); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--edge); border-radius: 8px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  button { font: inherit; font-weight: 600; border-radius: 6px; border: 1px solid var(--cyan); background: #1f2a36; color: var(--cyan);
+           padding: 9px 16px; cursor: pointer; }
+  button.go { border-color: var(--orange); color: var(--orange); }
+  button:disabled { opacity: .4; cursor: default; }
+  select, input[type=file] { font: inherit; background: #10141b; color: var(--txt); border: 1px solid var(--edge); border-radius: 6px; padding: 7px; width: 100%; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--red); margin-right:6px; vertical-align: 1px; }
+  .dot.ok { background: var(--green); }
+  .notes { color: var(--dim); font-size: 14px; margin-top: 8px; white-space: pre-line; }
+  .warn { color: var(--orange); }
+  progress { width: 100%; height: 14px; accent-color: var(--green); }
+  #log { font: 12.5px/1.4 ui-monospace, Menlo, Consolas, monospace; background: #0a0c10; border: 1px solid var(--edge); border-radius: 6px;
+         padding: 10px; height: 220px; overflow: auto; white-space: pre-wrap; color: #b9c3d0; }
+  label.chk { display:flex; gap:8px; align-items:center; margin-top:10px; color: var(--dim); }
+  .big { font-size: 17px; }
+  #done { display:none; border-color: var(--green); }
+  #done h2 { color: var(--green); }
+  code { background:#10141b; padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Flasheador TETRA</h1>
+  <p class="sub">HackRF One + PortaPack · firmware portapack-dv · Chrome o Edge en el PC</p>
+
+  <div class="card" id="nosupport" style="display:none">
+    <h2>Navegador no compatible</h2>
+    <p class="warn">Este navegador no tiene Web Serial. Abre la página en Chrome o Edge de escritorio.</p>
+  </div>
+
+  <div class="card">
+    <h2>1 · Conectar</h2>
+    <p>Enciende el PortaPack (con el firmware que tenga, Mayhem o TETRA) y conéctalo por USB a este PC.</p>
+    <div class="row">
+      <button id="btnConnect">Conectar HackRF</button>
+      <span id="devState"><span class="dot"></span>sin conectar</span>
+    </div>
+    <div class="notes" id="devInfo"></div>
+  </div>
+
+  <div class="card">
+    <h2>2 · Versión</h2>
+    <select id="selVersion"><option>cargando…</option></select>
+    <div class="notes" id="verNotes"></div>
+    <label class="chk"><input type="checkbox" id="chkLocal"> Usar un fichero .bin de este PC</label>
+    <input type="file" id="fileLocal" accept=".bin" style="display:none; margin-top:8px">
+    <label class="chk"><input type="checkbox" id="chkLsp" checked> Subir también las tablas de voz (<code>/TETRA/acelp_lsp.bin</code>) si faltan</label>
+  </div>
+
+  <div class="card">
+    <h2>3 · Flashear</h2>
+    <p>Se sube el firmware a la SD (<code>/FIRMWARE</code>), se comprueba leyéndolo de vuelta y se graba. Tarda unos 2 minutos.</p>
+    <button class="go big" id="btnFlash" disabled>Flashear</button>
+    <div style="margin-top:12px"><progress id="prog" max="1" value="0"></progress></div>
+    <div class="notes" id="stepTxt"></div>
+  </div>
+
+  <div class="card" id="done">
+    <h2>Flasheo en marcha</h2>
+    <p class="big">La pantalla del PortaPack se queda en negro mientras graba. <b>Espera 30 segundos</b>, apágalo con el interruptor
+      y vuelve a encenderlo.</p>
+    <p class="notes">Si algo fallara al arrancar, apágalo y enciéndelo otra vez: entra en el menú, y desde Utilities → Flash Utility
+      puedes grabar cualquier .bin de <code>/FIRMWARE</code> (por ejemplo la versión anterior).</p>
+  </div>
+
+  <div class="card">
+    <h2>Registro</h2>
+    <div id="log"></div>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const log = (s) => { const l = $("log"); l.textContent += s + "\n"; l.scrollTop = l.scrollHeight; };
+const enc = new TextEncoder(), dec = new TextDecoder("latin1");
+const LSP_SIZE = 8704, FW_SIZE = 1048576;
+
+// ---- Mayhem USB shell (the same protocol as tools/ppsd.py) ----------------------------------------------------
+class Shell {
+  constructor(port) { this.port = port; this.buf = new Uint8Array(0); this.waiters = []; this.closed = false; }
+  async open() {
+    await this.port.open({ baudRate: 115200 });
+    this.writer = this.port.writable.getWriter();
+    this.reader = this.port.readable.getReader();
+    this.loop();
+    await this.sleep(200);
+    this.buf = new Uint8Array(0);
+    await this.cmd("", 1500).catch(() => {});
+  }
+  sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+  async loop() {
+    try {
+      while (true) {
+        const { value, done } = await this.reader.read();
+        if (done) break;
+        const n = new Uint8Array(this.buf.length + value.length); n.set(this.buf); n.set(value, this.buf.length); this.buf = n;
+        this.waiters.forEach(w => w());
+      }
+    } catch (e) { /* the device went away (flashing, unplugged) */ }
+    this.closed = true; this.waiters.forEach(w => w());
+  }
+  // wait until the received bytes end with `end`; returns and consumes everything
+  readUntil(end, timeoutMs) {
+    const e = typeof end === "string" ? enc.encode(end) : end;
+    const endsWith = () => {
+      if (this.buf.length < e.length) return false;
+      for (let i = 0; i < e.length; i++) if (this.buf[this.buf.length - e.length + i] !== e[i]) return false;
+      return true;
+    };
+    return new Promise((resolve, reject) => {
+      let timer;
+      const check = () => {
+        if (endsWith()) { clearTimeout(timer); this.waiters = this.waiters.filter(w => w !== check); const out = this.buf; this.buf = new Uint8Array(0); resolve(out); }
+        else if (this.closed) { clearTimeout(timer); reject(new Error("dispositivo desconectado")); }
+      };
+      const arm = () => { clearTimeout(timer); timer = setTimeout(() => { this.waiters = this.waiters.filter(w => w !== check); reject(new Error("sin respuesta")); }, timeoutMs); };
+      this.waiters.push(check);
+      arm(); check();
+    });
+  }
+  async write(bytes) { await this.writer.write(typeof bytes === "string" ? enc.encode(bytes) : bytes); }
+  async cmd(c, timeoutMs = 8000) { await this.write(c + "\r\n"); return dec.decode(await this.readUntil("ch> ", timeoutMs)); }
+
+  async filesize(path) {
+    const r = await this.cmd("filesize " + path);
+    const m = r.split(/\s+/).find(t => /^\d+$/.test(t));
+    return m === undefined ? -1 : parseInt(m, 10);
+  }
+  async put(path, data, onProgress) {
+    await this.cmd("unlink " + path);
+    const r = await this.cmd("fopen " + path);
+    if (!r.includes("ok")) throw new Error("fopen: " + r.trim());
+    for (let off = 0; off < data.length; off += 64) {
+      const chunk = data.subarray(off, off + 64);     // <= the shell input queue (128 B)
+      await this.write("fwb " + chunk.length + "\r");   // only CR: a LF would be taken as the first data byte
+      const hdr = dec.decode(await this.readUntil("bytes\r\n", 5000));
+      if (!hdr.includes("send")) throw new Error("fwb: " + hdr.trim());
+      await this.write(chunk);
+      const ack = dec.decode(await this.readUntil("ch> ", 10000));
+      if (!ack.includes("ok")) throw new Error("escritura en " + off + ": " + ack.trim());
+      if (onProgress && (off & 4095) === 0) onProgress(off / data.length);
+    }
+    await this.cmd("fclose");
+  }
+  async get(path, size, onProgress) {
+    await this.cmd("fopen " + path); await this.cmd("fseek 0");
+    const out = new Uint8Array(size); let got = 0;
+    const tail = enc.encode("\r\nok\r\nch> ");
+    while (got < size) {
+      const n = Math.min(8192, size - got);
+      const head = "frb " + n + "\r\n";
+      await this.write("frb " + n + "\r\n");
+      const raw = await this.readUntil(tail, 20000);
+      let start = 0;
+      const h = enc.encode(head);
+      if (raw.length >= h.length && h.every((b, i) => raw[i] === b)) start = h.length;
+      else start = raw.indexOf(10) + 1;
+      const body = raw.subarray(start, raw.length - tail.length);
+      if (body.length !== n) throw new Error("leídos " + body.length + " de " + n);
+      out.set(body, got); got += n;
+      if (onProgress) onProgress(got / size);
+    }
+    await this.cmd("fclose");
+    return out;
+  }
+}
+
+// ---- page -------------------------------------------------------------------------------------------------------
+let shell = null, versions = [];
+const setStep = (t) => { $("stepTxt").textContent = t; log(t); };
+const setProg = (v) => { $("prog").value = v; };
+async function sha256hex(data) {
+  const h = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function canFlash() { $("btnFlash").disabled = !(shell && ($("chkLocal").checked ? $("fileLocal").files.length : versions.length)); }
+
+if (!("serial" in navigator)) { $("nosupport").style.display = ""; $("btnConnect").disabled = true; }
+
+fetch("versions.json", { cache: "no-store" }).then(r => r.json()).then(v => {
+  versions = v;
+  $("selVersion").innerHTML = v.map((x, i) => `<option value="${i}">${x.name} · ${x.date}${x.stable ? " · estable" : " · pruebas"}</option>`).join("");
+  const show = () => { const x = versions[$("selVersion").value]; $("verNotes").textContent = x ? x.notes + "\n" + x.size + " bytes · sha256 " + x.sha256.slice(0, 16) + "…" : ""; };
+  $("selVersion").onchange = show; show(); canFlash();
+}).catch(e => { $("selVersion").innerHTML = "<option>no se pudo cargar versions.json</option>"; log("versions.json: " + e); });
+
+$("chkLocal").onchange = () => { $("fileLocal").style.display = $("chkLocal").checked ? "" : "none"; $("selVersion").disabled = $("chkLocal").checked; canFlash(); };
+$("fileLocal").onchange = canFlash;
+
+$("btnConnect").onclick = async () => {
+  try {
+    const port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x1d50, usbProductId: 0x6018 }] });
+    shell = new Shell(port);
+    await shell.open();
+    const info = await shell.cmd("info");
+    const ver = (info.match(/Mayhem Version:\s*(\S+)/) || [])[1] || "?";
+    const dev = (info.match(/Device:\s*(.+)/) || [])[1] || "?";
+    $("devState").innerHTML = '<span class="dot ok"></span>conectado';
+    $("devInfo").textContent = "Firmware actual: " + ver + " · " + dev.trim();
+    log("conectado: firmware " + ver);
+    canFlash();
+  } catch (e) { log("conexión: " + e.message); }
+};
+
+$("btnFlash").onclick = async () => {
+  let name, data;
+  try {
+    $("btnFlash").disabled = true; $("btnConnect").disabled = true; setProg(0);
+    if ($("chkLocal").checked) {
+      const f = $("fileLocal").files[0];
+      name = f.name.replace(/[^A-Za-z0-9._-]/g, "_");
+      data = new Uint8Array(await f.arrayBuffer());
+    } else {
+      const v = versions[$("selVersion").value];
+      name = v.file;
+      setStep("Descargando " + v.file + "…");
+      data = new Uint8Array(await (await fetch("fw/" + v.file, { cache: "no-store" })).arrayBuffer());
+      const h = await sha256hex(data);
+      if (h !== v.sha256) throw new Error("la descarga no coincide (sha256)");
+      log("sha256 correcto");
+    }
+    if (data.length !== FW_SIZE) throw new Error("tamaño " + data.length + ": un firmware del PortaPack ocupa " + FW_SIZE + " bytes");
+    if (!confirm("Se va a flashear " + name + ". ¿Seguir?")) { setStep("Cancelado"); return; }
+
+    if ($("chkLsp").checked) {
+      const sz = await shell.filesize("/TETRA/acelp_lsp.bin");
+      if (sz !== LSP_SIZE) {
+        setStep("Subiendo las tablas de voz…");
+        const lsp = new Uint8Array(await (await fetch("fw/acelp_lsp.bin", { cache: "no-store" })).arrayBuffer());
+        if (lsp.length !== LSP_SIZE) throw new Error("acelp_lsp.bin no disponible");
+        await shell.cmd("mkdir /TETRA");
+        await shell.put("/TETRA/acelp_lsp.bin", lsp);
+      } else log("tablas de voz ya presentes");
+    }
+
+    const path = "/FIRMWARE/" + name;
+    await shell.cmd("mkdir /FIRMWARE");
+    setStep("Subiendo el firmware a la SD…");
+    const t0 = performance.now();
+    await shell.put(path, data, p => setProg(p * 0.9));
+    log("subido en " + ((performance.now() - t0) / 1000).toFixed(0) + " s");
+    setStep("Comprobando lo grabado en la SD…");
+    const back = await shell.get(path, data.length, p => setProg(0.9 + p * 0.1));
+    for (let i = 0; i < data.length; i++) if (back[i] !== data[i]) throw new Error("la copia en la SD es distinta en el byte " + i);
+    setProg(1);
+    log("copia en la SD idéntica");
+    setStep("Flasheando…");
+    const r = await shell.cmd("flash " + path, 5000).catch(e => "(" + e.message + ")");
+    log(r.trim());
+    if (/not found|error/i.test(r)) throw new Error("el PortaPack no aceptó el flasheo: " + r.trim());
+    $("done").style.display = "block";
+    setStep("Hecho: espera 30 s, apaga y enciende el PortaPack.");
+  } catch (e) {
+    setStep("Error: " + e.message);
+    $("btnFlash").disabled = false; $("btnConnect").disabled = false;
+  }
+};
+</script>
+</body>
+</html>

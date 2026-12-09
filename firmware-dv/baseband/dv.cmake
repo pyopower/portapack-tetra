@@ -1,0 +1,36 @@
+# TETRA baseband image for the PortaPack firmware. Included at the end of
+# mayhem/firmware/baseband/CMakeLists.txt (after DeclareTargets is defined).
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+get_filename_component(DV_REPO ${CMAKE_SOURCE_DIR}/.. ABSOLUTE)
+set(DV_DIR ${DV_REPO}/firmware-dv)
+set(DV_NEO ${DV_REPO}/mbelib-neo)
+set(DV_GEN ${CMAKE_CURRENT_BINARY_DIR}/dv_gen)
+
+file(MAKE_DIRECTORY ${DV_GEN}/mbelib-neo)
+file(READ ${DV_NEO}/include/mbelib-neo/version.h.in DV_NEO_VER)
+string(REPLACE "@PROJECT_VERSION@" "pinned" DV_NEO_VER "${DV_NEO_VER}")
+file(WRITE ${DV_GEN}/mbelib-neo/version.h "${DV_NEO_VER}")
+
+### Tetra DV: TETRA receiver with voice (external app image)
+set(DV_TETRA_C
+  ${DV_DIR}/baseband/tetra_acelp_tables_ram.c
+  ${DV_NEO}/src/tetra/tetra_acelp_decoder.c
+  ${DV_NEO}/src/tetra/tetra_acelp_dsp.c
+)
+# in the firmware dedicated to TETRA the image is built in (no external app)
+if(TETRA_FIRMWARE)
+  set(add_to_firmware TRUE)
+else()
+  set(add_to_firmware FALSE)
+endif()
+set(MODE_CPPSRC ${DV_DIR}/baseband/proc_tetra_dv.cpp ${DV_TETRA_C})
+set(MODE_INCDIR ${DV_DIR}/common ${DV_DIR}/baseband ${DV_NEO}/include ${DV_NEO}/src/internal ${DV_GEN})
+set(MODE_FLAGS "")
+DeclareTargets(PTDV tetra_dv)
+set_source_files_properties(${DV_DIR}/baseband/proc_tetra_dv.cpp PROPERTIES COMPILE_FLAGS "-Os -fcx-limited-range ${DV_TETRA_FLAGS}")
+set_source_files_properties(${DV_TETRA_C} PROPERTIES COMPILE_FLAGS
+  "-std=gnu11 -Os -w -ffunction-sections -fdata-sections -D__thread= -DNDEBUG -I${DV_NEO}/include -I${DV_NEO}/src -I${DV_NEO}/src/internal -I${DV_GEN}")
+# an external app's M0 part and M4 image share the 40 KiB m4_code region (the packer checks the total): the
+# default 32 KiB cap per image is lifted for this one
+target_link_libraries(baseband_tetra_dv.elf -Wl,--defsym=LD_M4_FLASH_LEN=38912)

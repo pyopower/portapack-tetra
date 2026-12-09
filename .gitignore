@@ -1,0 +1,20 @@
+# Compilador y binarios (se descargan o generan)
+/toolchain
+*.bin
+*.elf
+*.o
+__pycache__/
+captures/
+maps/
+
+# Código de referencia de ETSI (se descarga con tools/get_etsi_codec.sh) y binarios de prueba en el ordenador
+tetra-host/etsi/
+tetra-host/tetra_iq
+tetra-host/tetra_voice_host
+tetra-host/speech_cmp
+tetra-host/tetra_sig_host
+
+# Tablas del ACELP (datos de ETSI): las genera firmware-dv/setup.sh desde mbelib-neo
+firmware-dv/sdcard/TETRA/acelp_lsp.bin
+firmware-dv/baseband/tetra_acelp_tables_ram.c
+firmware-dv/application/tetra_dv/tetra_lsp_flash.hpp

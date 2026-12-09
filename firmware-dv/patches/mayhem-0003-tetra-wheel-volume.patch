@@ -1,0 +1,118 @@
+diff --git a/firmware/application/event_m0.cpp b/firmware/application/event_m0.cpp
+index abbc9532..c22fe592 100644
+--- a/firmware/application/event_m0.cpp
++++ b/firmware/application/event_m0.cpp
+@@ -147,7 +147,11 @@ void EventDispatcher::set_display_sleep(const bool sleep) {
+     // on baseband side, since all that data is being discarded during sleep.  -- DON'T TODO it, sincethe stealth mode want to send with screen off!
+     if (sleep) {
+         portapack::backlight()->off();
++#if !TETRA_FIRMWARE
++        // TETRA firmware: the LCD stays awake (backlight off only), so its frame sync keeps the receiver's cell search
++        // and trunking running with the screen off
+         portapack::display.sleep(false);  // when called the hw_sleep = true, the irq wont fire, so the EVT_MASK_LCD_FRAME_SYNC won't set.
++#endif
+     } else {
+         portapack::display.wake(true);  // not important, command not affect if already hw waken up
+         // Don't turn on backlight here.
+@@ -391,6 +395,20 @@ void EventDispatcher::dispatch(const eventmask_t events) {
+             handle_touch();
+         }
+     }
++#if TETRA_FIRMWARE
++    else if (events & EVT_MASK_ENCODER) {
++        // screen off: the wheel sets the volume (2 per step) and leaves the screen off; the turns are taken here, so
++        // they do not reach the focused field once the screen is back
++        const uint32_t encoder_now = get_encoder_position();
++        const int32_t delta = static_cast<int32_t>(encoder_now - encoder_last);
++        encoder_last = encoder_now;
++        if (delta) {
++            int32_t v = portapack::receiver_model.normalized_headphone_volume() + 2 * delta;
++            v = v < 0 ? 0 : (v > 99 ? 99 : v);
++            portapack::receiver_model.set_normalized_headphone_volume((uint8_t)v);
++        }
++    }
++#endif
+ }
+ 
+ void EventDispatcher::handle_application_queue() {
+@@ -411,7 +429,16 @@ void EventDispatcher::handle_local_queue() {
+     });
+ }
+ 
++#if TETRA_FIRMWARE
++// backlight timer resets by source, for the USB shell: rtc ticks, switches plain, switches chords, encoder, touch
++extern "C" { volatile uint32_t bl_dbg[6] __attribute__((used)); }
++#define BL_DBG(i) (bl_dbg[i]++)
++#else
++#define BL_DBG(i)
++#endif
++
+ void EventDispatcher::handle_rtc_tick() {
++    BL_DBG(0);
+     sd_card::poll_inserted();
+ 
+     const auto backlight_timer = portapack::persistent_memory::config_backlight_timer();
+@@ -577,7 +604,7 @@ void EventDispatcher::handle_switches() {
+ void EventDispatcher::handle_switches_plain() {
+     const auto switches_state = get_switches_state();
+ 
+-    portapack::bl_tick_counter = 0;
++    portapack::bl_tick_counter = 0; BL_DBG(1);
+ 
+     if (switches_state.count() == 0) {
+         // If all keys are released, we are no longer in a key event.
+@@ -625,7 +652,7 @@ void EventDispatcher::handle_switches_plain() {
+ void EventDispatcher::handle_switches_chords() {
+     const auto switches_state = get_switches_state();
+ 
+-    portapack::bl_tick_counter = 0;
++    portapack::bl_tick_counter = 0; BL_DBG(2);
+ 
+     // The physical key state; get_switches_state() is the auto-repeat state, which
+     // toggles low between repeat pulses while a key is held.
+@@ -735,7 +762,7 @@ void EventDispatcher::handle_switches_chords() {
+ }
+ 
+ void EventDispatcher::handle_encoder() {
+-    portapack::bl_tick_counter = 0;
++    portapack::bl_tick_counter = 0; BL_DBG(3);
+ 
+     if (EventDispatcher::display_sleep) {
+         // Swallow event, wake up display.
+@@ -754,7 +781,7 @@ void EventDispatcher::handle_encoder() {
+ }
+ 
+ void EventDispatcher::handle_touch() {
+-    portapack::bl_tick_counter = 0;
++    portapack::bl_tick_counter = 0; BL_DBG(4);
+ 
+     touch_manager.feed(get_touch_frame());
+ }
+diff --git a/firmware/application/event_m0.hpp b/firmware/application/event_m0.hpp
+index fcace0ae..50eed79a 100644
+--- a/firmware/application/event_m0.hpp
++++ b/firmware/application/event_m0.hpp
+@@ -62,6 +62,7 @@ class EventDispatcher {
+     static void request_stop();
+ 
+     static void set_display_sleep(const bool sleep);
++    static bool is_display_sleep() { return display_sleep; }
+ 
+     static void charge_deep_sleep(const bool sleep);
+ 
+diff --git a/firmware/application/portapack.cpp b/firmware/application/portapack.cpp
+index 61120b5b..9d3e8785 100644
+--- a/firmware/application/portapack.cpp
++++ b/firmware/application/portapack.cpp
+@@ -610,6 +610,11 @@ init_status_t init() {
+      */
+ 
+     touch_threshold = portapack::persistent_memory::touchscreen_threshold();
++#if TETRA_FIRMWARE
++    // a zeroed persistent memory (no backup battery) leaves 0: every bit of noise is then a touch, which keeps the
++    // screen from ever switching off; Mayhem's default instead
++    if (touch_threshold == 0) touch_threshold = 32;
++#endif
+ 
+     if (lcd_fast_setup)
+         draw_splash_screen_icon(0, ui::bitmap_icon_memory);

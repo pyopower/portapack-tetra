@@ -1,0 +1,148 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4a16737e..84e0c6ce 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -73,6 +73,12 @@ else()
+ 	message("Tier 2 ext apps used")
+ endif()
+ 
++# portapack-dv: firmware dedicated to TETRA (boots into the TETRA receiver, no other apps)
++option(TETRA_FIRMWARE "Firmware dedicated to TETRA (portapack-dv)" OFF)
++if(TETRA_FIRMWARE)
++    add_compile_definitions(TETRA_FIRMWARE=1)
++endif()
++
+ # Pass FLASH_TIER to the C++ preprocessor
+ add_compile_definitions(FLASH_TIER=${FLASH_TIER})
+ 
+diff --git a/firmware/application/CMakeLists.txt b/firmware/application/CMakeLists.txt
+index 4b7d003a..ff3fe4e4 100644
+--- a/firmware/application/CMakeLists.txt
++++ b/firmware/application/CMakeLists.txt
+@@ -116,6 +116,11 @@ include(${CHIBIOS}/os/kernel/kernel.cmake)
+ include(${CHIBIOS_PORTAPACK}/os/various/fatfs_bindings/fatfs.cmake)
+ include(${CHIBIOS}/test/test.cmake)
+ include(external/external.cmake)
++if(TETRA_FIRMWARE)
++	# no external apps: TETRA and SD over USB are built in (external_int/ links, outside the external .ld patterns)
++	set(EXTCPPSRC)
++	set(EXTAPPLIST)
++endif()
+ 
+ # Define linker script file here
+ set(LDSCRIPT ${PORTLD}/LPC43xx_M0.ld)
+@@ -348,6 +353,10 @@ set(CPPSRC
+ 	view_factory_base.cpp
+ )
+ 
++if(TETRA_FIRMWARE)
++	list(APPEND CPPSRC external_int/tetra_dv/ui_tetra_dv.cpp external_int/sdusb/ui_sd_over_usb.cpp)
++endif()
++
+ set_source_files_properties(${CPPSRC} PROPERTIES COMPILE_FLAGS -flto) # Add lto flag to the non-external sources only
+ 
+ list (APPEND CPPSRC ${EXTCPPSRC}) # Append external sources after setting lto flag to internal ones
+diff --git a/firmware/application/ui_navigation.cpp b/firmware/application/ui_navigation.cpp
+index d4f9fca1..201289ab 100644
+--- a/firmware/application/ui_navigation.cpp
++++ b/firmware/application/ui_navigation.cpp
+@@ -90,6 +90,11 @@
+ #include <locale>
+ #include <codecvt>
+ 
++#if TETRA_FIRMWARE
++#include "external_int/tetra_dv/ui_tetra_dv.hpp"
++#include "external_int/sdusb/ui_sd_over_usb.hpp"
++#endif
++
+ using portapack::receiver_model;
+ using portapack::transmitter_model;
+ 
+@@ -97,6 +102,18 @@ namespace pmem = portapack::persistent_memory;
+ 
+ namespace ui {
+ 
++#if TETRA_FIRMWARE
++// portapack-dv firmware dedicated to TETRA: the receiver, and what is needed to look after the device
++const NavigationView::AppList NavigationView::appList = {
++    {"tetra", "TETRA", HOME, Color::green(), &bitmap_icon_receivers, new ViewFactory<ui::external_app::tetra_dv::TetraDvView>()},
++    {nullptr, "Utilities", HOME, Color::cyan(), &bitmap_icon_utilities, new ViewFactory<UtilitiesMenuView>()},
++    {nullptr, "Settings", HOME, Color::cyan(), &bitmap_icon_setup, new ViewFactory<SettingsMenuView>()},
++    {"sdoverusb", "SD over USB", UTILITIES, Color::yellow(), &bitmap_icon_hackrf, new ViewFactory<ui::external_app::sdusb::SdOverUsbView>()},
++    {"filemanager", "File Manager", UTILITIES, Color::green(), &bitmap_icon_dir, new ViewFactory<FileManagerView>()},
++    {nullptr, "Debug", UTILITIES, Color::light_grey(), &bitmap_icon_debug, new ViewFactory<DebugMenuView>()},
++    {nullptr, "Flash Utility", UTILITIES, Color::red(), &bitmap_icon_peripherals_details, new ViewFactory<FlashUtilityView>()},
++};
++#else
+ // TODO(u-foka): Check consistency of command names (where we add rx/tx postfix)
+ const NavigationView::AppList NavigationView::appList = {
+     /* HOME ******************************************************************/
+@@ -150,6 +167,7 @@ const NavigationView::AppList NavigationView::appList = {
+     // Dangerous apps.
+     {nullptr, "Flash Utility", UTILITIES, Color::red(), &bitmap_icon_peripherals_details, new ViewFactory<FlashUtilityView>()},
+ };
++#endif
+ 
+ bool NavigationView::StartAppByName(const char* name) {
+     home(false);
+@@ -843,6 +861,36 @@ bool NavigationView::set_on_pop(std::function<void()> on_pop) {
+ }
+ 
+ void NavigationView::handle_autostart() {
++#if TETRA_FIRMWARE
++    // straight into the TETRA receiver. The flag file counts the starts that did not reach 5 s running (the
++    // receiver removes it then): after three in a row (a receiver that fails at start) this boot stays in the menu.
++    // A single quick power cycle does not count as a failure.
++    {
++        const std::filesystem::path flag{u"/TETRA/arranque.flag"};
++        uint8_t n = 0;
++        if (std::filesystem::file_exists(flag)) {
++            File r;
++            if (!r.open(flag)) {
++                char ch = 0;
++                auto res = r.read(&ch, 1);
++                if (!res.is_error() && *res == 1 && ch >= '0' && ch <= '9') n = (uint8_t)(ch - '0');
++                else n = 1;
++            }
++        }
++        if (n >= 3) {
++            delete_file(flag);
++            return;
++        }
++        delete_file(flag);
++        File f;
++        if (!f.create(flag)) {
++            const char ch = (char)('0' + n + 1);
++            f.write(&ch, 1);
++        }
++    }
++    StartAppByName("tetra");
++    return;
++#endif
+     std::string autostart_app{""};
+     SettingsStore nav_setting{
+         "nav"sv,
+@@ -898,6 +946,10 @@ void add_apps(NavigationView& nav, BtnGridView& grid, app_location_t loc) {
+ 
+ // clang-format off
+ void add_external_items(NavigationView& nav, app_location_t location, BtnGridView& grid, uint8_t error_tile_pos, bool show_error_tile ) {
++#if TETRA_FIRMWARE
++    (void)nav; (void)location; (void)grid; (void)error_tile_pos; (void)show_error_tile;
++    return;   // no apps from the SD card: they belong to other builds
++#endif
+     auto externalItems = ExternalItemsMenuLoader::load_external_items(location, nav);
+     if (externalItems.empty() && show_error_tile) {
+         grid.insert_item({"ExtAppErr",
+diff --git a/firmware/tools/export_external_apps.py b/firmware/tools/export_external_apps.py
+index 1af331f4..bd23dc74 100755
+--- a/firmware/tools/export_external_apps.py
++++ b/firmware/tools/export_external_apps.py
+@@ -39,6 +39,8 @@ See firmware/application/CMakeLists.txt > COMMAND ${EXPORT_EXTERNAL_APP_IMAGES}
+ Usage: <command> <binary dir> <cmake objcopy path> <cmake readelf path> <m4 code region size> <list of external image prefixes>
+ """
+ 
++if len(sys.argv) == 5:   # no external apps (portapack-dv TETRA_FIRMWARE build)
++	sys.exit(0)
+ if len(sys.argv) < 6:
+ 	print(usage_message)
+ 	sys.exit(-1)

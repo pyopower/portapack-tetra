@@ -1,0 +1,3 @@
+# Nombres de las celulas por zona de localizacion (LA): LA=nombre (hasta 13 letras)
+# La LA de la celula actual sale en la tarjeta CELULA; las de las vecinas, en INFO
+# Ejemplo: 2=Centro

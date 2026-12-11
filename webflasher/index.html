@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flasheador TETRA · PortaPack</title>
+<title>portapack-tetra · web flasher</title>
 <style>
   :root { --bg:#0d1016; --card:#181c24; --edge:#3c465a; --txt:#e6e6e6; --dim:#8c96a5; --green:#28d25a; --cyan:#3cc8f0;
           --orange:#ff8c00; --red:#f03c32; }
@@ -32,57 +32,74 @@
   #done { display:none; border-color: var(--green); }
   #done h2 { color: var(--green); }
   code { background:#10141b; padding:1px 5px; border-radius:4px; }
+  .lang { float:right; }
+  .lang button { padding:4px 10px; font-size:13px; margin-left:4px; border-color:var(--edge); color:var(--dim); }
+  .lang button.on { border-color:var(--cyan); color:var(--cyan); }
+  .legal { border-color: var(--orange); }
+  .legal li { margin-bottom: 4px; }
+  a { color: var(--cyan); }
+  footer { color: var(--dim); font-size: 13px; text-align: center; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Flasheador TETRA</h1>
-  <p class="sub">HackRF One + PortaPack · firmware portapack-dv · Chrome o Edge en el PC</p>
+  <div class="lang"><button id="lang-en" onclick="setLang('en')">English</button><button id="lang-es" onclick="setLang('es')">Español</button></div>
+  <h1 data-t="title"></h1>
+  <p class="sub" data-t="sub"></p>
 
   <div class="card" id="nosupport" style="display:none">
-    <h2>Navegador no compatible</h2>
-    <p class="warn">Este navegador no tiene Web Serial. Abre la página en Chrome o Edge de escritorio.</p>
+    <h2 data-t="nsH"></h2>
+    <p class="warn" data-t="nsP"></p>
+  </div>
+
+  <div class="card legal">
+    <h2 data-t="legalH"></h2>
+    <ul>
+      <li data-t="legal1"></li>
+      <li data-t="legal2"></li>
+      <li data-t="legal3"></li>
+      <li data-t="legal4"></li>
+    </ul>
+    <label class="chk"><input type="checkbox" id="chkLegal"> <span data-t="legalOk"></span></label>
   </div>
 
   <div class="card">
-    <h2>1 · Conectar</h2>
-    <p>Enciende el PortaPack (con el firmware que tenga, Mayhem o TETRA) y conéctalo por USB a este PC.</p>
+    <h2 data-t="s1H"></h2>
+    <p data-t="s1P"></p>
     <div class="row">
-      <button id="btnConnect">Conectar HackRF</button>
-      <span id="devState"><span class="dot"></span>sin conectar</span>
+      <button id="btnConnect" data-t="connect"></button>
+      <span id="devState"><span class="dot"></span><span data-t="notConn"></span></span>
     </div>
     <div class="notes" id="devInfo"></div>
   </div>
 
   <div class="card">
-    <h2>2 · Versión</h2>
-    <select id="selVersion"><option>cargando…</option></select>
+    <h2 data-t="s2H"></h2>
+    <select id="selVersion"><option data-t="loading"></option></select>
     <div class="notes" id="verNotes"></div>
-    <label class="chk"><input type="checkbox" id="chkLocal"> Usar un fichero .bin de este PC</label>
+    <label class="chk"><input type="checkbox" id="chkLocal"> <span data-t="useLocal"></span></label>
     <input type="file" id="fileLocal" accept=".bin" style="display:none; margin-top:8px">
-    <label class="chk"><input type="checkbox" id="chkLsp" checked> Subir también las tablas de voz (<code>/TETRA/acelp_lsp.bin</code>) si faltan</label>
   </div>
 
   <div class="card">
-    <h2>3 · Flashear</h2>
-    <p>Se sube el firmware a la SD (<code>/FIRMWARE</code>), se comprueba leyéndolo de vuelta y se graba. Tarda unos 2 minutos.</p>
-    <button class="go big" id="btnFlash" disabled>Flashear</button>
+    <h2 data-t="s3H"></h2>
+    <p data-t="s3P"></p>
+    <button class="go big" id="btnFlash" disabled data-t="flash"></button>
     <div style="margin-top:12px"><progress id="prog" max="1" value="0"></progress></div>
     <div class="notes" id="stepTxt"></div>
   </div>
 
   <div class="card" id="done">
-    <h2>Flasheo en marcha</h2>
-    <p class="big">La pantalla del PortaPack se queda en negro mientras graba. <b>Espera 30 segundos</b>, apágalo con el interruptor
-      y vuelve a encenderlo.</p>
-    <p class="notes">Si algo fallara al arrancar, apágalo y enciéndelo otra vez: entra en el menú, y desde Utilities → Flash Utility
-      puedes grabar cualquier .bin de <code>/FIRMWARE</code> (por ejemplo la versión anterior).</p>
+    <h2 data-t="doneH"></h2>
+    <p class="big" data-t="doneP"></p>
+    <p class="notes" data-t="doneN"></p>
   </div>
 
   <div class="card">
-    <h2>Registro</h2>
+    <h2 data-t="logH"></h2>
     <div id="log"></div>
   </div>
+  <footer><a href="https://github.com/pyopower/portapack-tetra">github.com/pyopower/portapack-tetra</a> · GPL-3.0-or-later</footer>
 </main>
 
 <script>
@@ -90,7 +107,90 @@
 const $ = (id) => document.getElementById(id);
 const log = (s) => { const l = $("log"); l.textContent += s + "\n"; l.scrollTop = l.scrollHeight; };
 const enc = new TextEncoder(), dec = new TextDecoder("latin1");
-const LSP_SIZE = 8704, FW_SIZE = 1048576;
+const FW_SIZE = 1048576;
+
+// ---- texts ------------------------------------------------------------------------------------------------------
+const T = {
+  en: {
+    title: "portapack-tetra web flasher",
+    sub: "HackRF One + PortaPack H2/H2+ · TETRA receive-only firmware · Chrome or Edge on a PC · experimental",
+    nsH: "Browser not supported",
+    nsP: "This browser has no Web Serial. Open the page in desktop Chrome or Edge.",
+    legalH: "Before you start",
+    legal1: "Listening to communications not addressed to you, or disclosing or using their content, may be a crime depending on your country. Check your local law: you alone are responsible for how you use it.",
+    legal2: "Receive only. It does not decrypt: encrypted calls are detected and not played.",
+    legal3: "Provided as is, without warranty. Flashing a custom firmware is at your own risk; keep a copy of your current firmware (for example a Mayhem release .bin).",
+    legal4: "Not affiliated with ETSI, TETRA equipment manufacturers, network operators or the Mayhem project. The firmware contains ETSI EN 300 395-2 codec tables (copyright ETSI).",
+    legalOk: "I have read and accept this",
+    s1H: "1 · Connect",
+    s1P: "Turn the PortaPack on (with whatever firmware it has, Mayhem or TETRA) and plug it into this PC over USB.",
+    connect: "Connect HackRF", notConn: "not connected", conn: "connected",
+    curFw: "Current firmware: ",
+    s2H: "2 · Version",
+    loading: "loading…", stable: "stable", testing: "testing", noVersions: "could not load versions.json",
+    useLocal: "Use a .bin file from this PC (for example a Mayhem release, to go back)",
+    s3H: "3 · Flash",
+    s3P: "The firmware is uploaded to the SD card (/FIRMWARE), checked by reading it back, and flashed. It takes a few minutes.",
+    flash: "Flash",
+    doneH: "Flashing in progress",
+    doneP: "The PortaPack screen stays black while it flashes. Wait 30 seconds, switch it off with the power switch and turn it on again.",
+    doneN: "If it does not boot properly, turn it off and on again: after three failed boots it stays in the menu, and Utilities → Flash Utility can flash any .bin in /FIRMWARE (for example your previous firmware).",
+    logH: "Log",
+    dl: "Downloading ", shaOk: "sha256 OK", eSha: "the download does not match (sha256)",
+    eSize: ": a PortaPack firmware is " + FW_SIZE + " bytes", size: "size ",
+    confirm: "Flash {name}?", cancelled: "Cancelled",
+    upFw: "Uploading the firmware to the SD card…", uploaded: "uploaded in {s} s",
+    check: "Checking the copy on the SD card…", eDiff: "the copy on the SD card differs at byte ", same: "copy on the SD card is identical",
+    flashing: "Flashing…", eFlash: "the PortaPack did not accept the flash: ",
+    doneStep: "Done: wait 30 s, then switch the PortaPack off and on.",
+    err: "Error: ", connErr: "connection: ",
+    eDisc: "device disconnected", eNoResp: "no response", eWrite: "write at", eRead: "read",
+  },
+  es: {
+    title: "Flasher web de portapack-tetra",
+    sub: "HackRF One + PortaPack H2/H2+ · firmware TETRA solo de recepción · Chrome o Edge en el PC · experimental",
+    nsH: "Navegador no compatible",
+    nsP: "Este navegador no tiene Web Serial. Abre la página en Chrome o Edge de escritorio.",
+    legalH: "Antes de empezar",
+    legal1: "Escuchar comunicaciones que no van dirigidas a ti, o difundir o aprovechar su contenido, puede ser delito según el país. Infórmate de la ley de tu país: la responsabilidad del uso es solo tuya.",
+    legal2: "Solo recibe. No descifra: las llamadas cifradas se detectan y no se reproducen.",
+    legal3: "Se ofrece tal cual, sin garantía. Grabar un firmware propio lo haces bajo tu responsabilidad; guarda antes una copia del que tengas (por ejemplo el .bin de una versión de Mayhem).",
+    legal4: "Sin relación con ETSI, con los fabricantes de equipos TETRA, con los operadores de red ni con el proyecto Mayhem. El firmware lleva tablas del códec de ETSI EN 300 395-2 (copyright ETSI).",
+    legalOk: "Lo he leído y lo acepto",
+    s1H: "1 · Conectar",
+    s1P: "Enciende el PortaPack (con el firmware que tenga, Mayhem o TETRA) y conéctalo por USB a este PC.",
+    connect: "Conectar HackRF", notConn: "sin conectar", conn: "conectado",
+    curFw: "Firmware actual: ",
+    s2H: "2 · Versión",
+    loading: "cargando…", stable: "estable", testing: "pruebas", noVersions: "no se pudo cargar versions.json",
+    useLocal: "Usar un fichero .bin de este PC (por ejemplo una versión de Mayhem, para volver atrás)",
+    s3H: "3 · Grabar",
+    s3P: "Se sube el firmware a la SD (/FIRMWARE), se comprueba leyéndolo de vuelta y se graba. Tarda unos minutos.",
+    flash: "Grabar",
+    doneH: "Grabación en marcha",
+    doneP: "La pantalla del PortaPack se queda en negro mientras graba. Espera 30 segundos, apágalo con el interruptor y vuelve a encenderlo.",
+    doneN: "Si no arranca bien, apágalo y enciéndelo otra vez: tras tres arranques fallidos se queda en el menú, y desde Utilities → Flash Utility puedes grabar cualquier .bin de /FIRMWARE (por ejemplo tu firmware anterior).",
+    logH: "Registro",
+    dl: "Descargando ", shaOk: "sha256 correcto", eSha: "la descarga no coincide (sha256)",
+    eSize: ": un firmware del PortaPack ocupa " + FW_SIZE + " bytes", size: "tamaño ",
+    confirm: "¿Grabar {name}?", cancelled: "Cancelado",
+    upFw: "Subiendo el firmware a la SD…", uploaded: "subido en {s} s",
+    check: "Comprobando la copia en la SD…", eDiff: "la copia en la SD es distinta en el byte ", same: "copia en la SD idéntica",
+    flashing: "Grabando…", eFlash: "el PortaPack no aceptó la grabación: ",
+    doneStep: "Hecho: espera 30 s, apaga y enciende el PortaPack.",
+    err: "Error: ", connErr: "conexión: ",
+    eDisc: "dispositivo desconectado", eNoResp: "sin respuesta", eWrite: "escritura en", eRead: "leídos",
+  },
+};
+let lang = localStorage.getItem("lang") || ((navigator.language || "en").toLowerCase().startsWith("es") ? "es" : "en");
+const t = (k, vars) => { let s = (T[lang] && T[lang][k]) || T.en[k] || k; for (const v in vars || {}) s = s.replace("{" + v + "}", vars[v]); return s; };
+function setLang(l) {
+  lang = l; localStorage.setItem("lang", l); document.documentElement.lang = l;
+  document.querySelectorAll("[data-t]").forEach(e => { e.textContent = t(e.dataset.t); });
+  $("lang-en").className = l === "en" ? "on" : ""; $("lang-es").className = l === "es" ? "on" : "";
+  document.title = t("title");
+  fillVersions();
+}
 
 // ---- Mayhem USB shell (the same protocol as tools/ppsd.py) ----------------------------------------------------
 class Shell {
@@ -128,9 +228,9 @@ class Shell {
       let timer;
       const check = () => {
         if (endsWith()) { clearTimeout(timer); this.waiters = this.waiters.filter(w => w !== check); const out = this.buf; this.buf = new Uint8Array(0); resolve(out); }
-        else if (this.closed) { clearTimeout(timer); reject(new Error("dispositivo desconectado")); }
+        else if (this.closed) { clearTimeout(timer); reject(new Error(t("eDisc"))); }
       };
-      const arm = () => { clearTimeout(timer); timer = setTimeout(() => { this.waiters = this.waiters.filter(w => w !== check); reject(new Error("sin respuesta")); }, timeoutMs); };
+      const arm = () => { clearTimeout(timer); timer = setTimeout(() => { this.waiters = this.waiters.filter(w => w !== check); reject(new Error(t("eNoResp"))); }, timeoutMs); };
       this.waiters.push(check);
       arm(); check();
     });
@@ -154,7 +254,7 @@ class Shell {
       if (!hdr.includes("send")) throw new Error("fwb: " + hdr.trim());
       await this.write(chunk);
       const ack = dec.decode(await this.readUntil("ch> ", 10000));
-      if (!ack.includes("ok")) throw new Error("escritura en " + off + ": " + ack.trim());
+      if (!ack.includes("ok")) throw new Error(t("eWrite") + " " + off + ": " + ack.trim());
       if (onProgress && (off & 4095) === 0) onProgress(off / data.length);
     }
     await this.cmd("fclose");
@@ -173,7 +273,7 @@ class Shell {
       if (raw.length >= h.length && h.every((b, i) => raw[i] === b)) start = h.length;
       else start = raw.indexOf(10) + 1;
       const body = raw.subarray(start, raw.length - tail.length);
-      if (body.length !== n) throw new Error("leídos " + body.length + " de " + n);
+      if (body.length !== n) throw new Error(t("eRead") + " " + body.length + "/" + n);
       out.set(body, got); got += n;
       if (onProgress) onProgress(got / size);
     }
@@ -183,24 +283,39 @@ class Shell {
 }
 
 // ---- page -------------------------------------------------------------------------------------------------------
-let shell = null, versions = [];
-const setStep = (t) => { $("stepTxt").textContent = t; log(t); };
+let shell = null, versions = null;
+const setStep = (s) => { $("stepTxt").textContent = s; log(s); };
 const setProg = (v) => { $("prog").value = v; };
 async function sha256hex(data) {
   const h = await crypto.subtle.digest("SHA-256", data);
   return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
-function canFlash() { $("btnFlash").disabled = !(shell && ($("chkLocal").checked ? $("fileLocal").files.length : versions.length)); }
+function canFlash() {
+  const src = $("chkLocal").checked ? $("fileLocal").files.length : (versions && versions.length);
+  $("btnFlash").disabled = !(shell && src && $("chkLegal").checked);
+}
+function showNotes() {
+  const x = versions && versions[$("selVersion").value];
+  const notes = x ? ((lang === "es" ? x.notes : (x.notes_en || x.notes)) || "") : "";
+  $("verNotes").textContent = x ? notes + "\n" + x.size + " bytes · sha256 " + x.sha256.slice(0, 16) + "…" : "";
+}
+function fillVersions() {
+  if (!versions) return;
+  const sel = $("selVersion").value;
+  $("selVersion").innerHTML = versions.map((x, i) => `<option value="${i}">${x.name} · ${x.date} · ${x.stable ? t("stable") : t("testing")}</option>`).join("");
+  if (sel && versions[sel]) $("selVersion").value = sel;
+  showNotes();
+}
 
 if (!("serial" in navigator)) { $("nosupport").style.display = ""; $("btnConnect").disabled = true; }
+setLang(lang);
 
 fetch("versions.json", { cache: "no-store" }).then(r => r.json()).then(v => {
-  versions = v;
-  $("selVersion").innerHTML = v.map((x, i) => `<option value="${i}">${x.name} · ${x.date}${x.stable ? " · estable" : " · pruebas"}</option>`).join("");
-  const show = () => { const x = versions[$("selVersion").value]; $("verNotes").textContent = x ? x.notes + "\n" + x.size + " bytes · sha256 " + x.sha256.slice(0, 16) + "…" : ""; };
-  $("selVersion").onchange = show; show(); canFlash();
-}).catch(e => { $("selVersion").innerHTML = "<option>no se pudo cargar versions.json</option>"; log("versions.json: " + e); });
+  versions = v; fillVersions(); canFlash();
+}).catch(e => { $("selVersion").innerHTML = "<option>" + t("noVersions") + "</option>"; log("versions.json: " + e); });
 
+$("selVersion").onchange = showNotes;
+$("chkLegal").onchange = canFlash;
 $("chkLocal").onchange = () => { $("fileLocal").style.display = $("chkLocal").checked ? "" : "none"; $("selVersion").disabled = $("chkLocal").checked; canFlash(); };
 $("fileLocal").onchange = canFlash;
 
@@ -212,11 +327,11 @@ $("btnConnect").onclick = async () => {
     const info = await shell.cmd("info");
     const ver = (info.match(/Mayhem Version:\s*(\S+)/) || [])[1] || "?";
     const dev = (info.match(/Device:\s*(.+)/) || [])[1] || "?";
-    $("devState").innerHTML = '<span class="dot ok"></span>conectado';
-    $("devInfo").textContent = "Firmware actual: " + ver + " · " + dev.trim();
-    log("conectado: firmware " + ver);
+    $("devState").innerHTML = '<span class="dot ok"></span>' + t("conn");
+    $("devInfo").textContent = t("curFw") + ver + " · " + dev.trim();
+    log(t("conn") + ": " + ver);
     canFlash();
-  } catch (e) { log("conexión: " + e.message); }
+  } catch (e) { log(t("connErr") + e.message); }
 };
 
 $("btnFlash").onclick = async () => {
@@ -230,46 +345,34 @@ $("btnFlash").onclick = async () => {
     } else {
       const v = versions[$("selVersion").value];
       name = v.file;
-      setStep("Descargando " + v.file + "…");
+      setStep(t("dl") + v.file + "…");
       data = new Uint8Array(await (await fetch("fw/" + v.file, { cache: "no-store" })).arrayBuffer());
-      const h = await sha256hex(data);
-      if (h !== v.sha256) throw new Error("la descarga no coincide (sha256)");
-      log("sha256 correcto");
+      if (await sha256hex(data) !== v.sha256) throw new Error(t("eSha"));
+      log(t("shaOk"));
     }
-    if (data.length !== FW_SIZE) throw new Error("tamaño " + data.length + ": un firmware del PortaPack ocupa " + FW_SIZE + " bytes");
-    if (!confirm("Se va a flashear " + name + ". ¿Seguir?")) { setStep("Cancelado"); return; }
-
-    if ($("chkLsp").checked) {
-      const sz = await shell.filesize("/TETRA/acelp_lsp.bin");
-      if (sz !== LSP_SIZE) {
-        setStep("Subiendo las tablas de voz…");
-        const lsp = new Uint8Array(await (await fetch("fw/acelp_lsp.bin", { cache: "no-store" })).arrayBuffer());
-        if (lsp.length !== LSP_SIZE) throw new Error("acelp_lsp.bin no disponible");
-        await shell.cmd("mkdir /TETRA");
-        await shell.put("/TETRA/acelp_lsp.bin", lsp);
-      } else log("tablas de voz ya presentes");
-    }
+    if (data.length !== FW_SIZE) throw new Error(t("size") + data.length + t("eSize"));
+    if (!confirm(t("confirm", { name }))) { setStep(t("cancelled")); $("btnConnect").disabled = false; canFlash(); return; }
 
     const path = "/FIRMWARE/" + name;
     await shell.cmd("mkdir /FIRMWARE");
-    setStep("Subiendo el firmware a la SD…");
+    setStep(t("upFw"));
     const t0 = performance.now();
     await shell.put(path, data, p => setProg(p * 0.9));
-    log("subido en " + ((performance.now() - t0) / 1000).toFixed(0) + " s");
-    setStep("Comprobando lo grabado en la SD…");
+    log(t("uploaded", { s: ((performance.now() - t0) / 1000).toFixed(0) }));
+    setStep(t("check"));
     const back = await shell.get(path, data.length, p => setProg(0.9 + p * 0.1));
-    for (let i = 0; i < data.length; i++) if (back[i] !== data[i]) throw new Error("la copia en la SD es distinta en el byte " + i);
+    for (let i = 0; i < data.length; i++) if (back[i] !== data[i]) throw new Error(t("eDiff") + i);
     setProg(1);
-    log("copia en la SD idéntica");
-    setStep("Flasheando…");
+    log(t("same"));
+    setStep(t("flashing"));
     const r = await shell.cmd("flash " + path, 5000).catch(e => "(" + e.message + ")");
     log(r.trim());
-    if (/not found|error/i.test(r)) throw new Error("el PortaPack no aceptó el flasheo: " + r.trim());
+    if (/not found|error/i.test(r)) throw new Error(t("eFlash") + r.trim());
     $("done").style.display = "block";
-    setStep("Hecho: espera 30 s, apaga y enciende el PortaPack.");
+    setStep(t("doneStep"));
   } catch (e) {
-    setStep("Error: " + e.message);
-    $("btnFlash").disabled = false; $("btnConnect").disabled = false;
+    setStep(t("err") + e.message);
+    $("btnFlash").disabled = false; $("btnConnect").disabled = false; canFlash();
   }
 };
 </script>

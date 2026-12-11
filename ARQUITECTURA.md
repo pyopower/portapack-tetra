@@ -1,5 +1,7 @@
 # Arquitectura
 
+[English](ARCHITECTURE.md) · **Español**
+
 ## Hardware
 
 HackRF One (LPC4320) + PortaPack H2/H2+:

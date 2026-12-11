@@ -1,64 +1,66 @@
 # portapack-tetra
 
-Firmware propio para **HackRF One + PortaPack H2/H2+** dedicado a **TETRA**: escuchar llamadas en claro
-desde la pantalla táctil, con búsqueda de células, seguimiento troncal, grupos, llamadas privadas,
-SDS y posiciones LIP en mapa.
+**English** · [Español](README.es.md) · Web flasher: https://pyopower.github.io/portapack-tetra/
 
-## Aviso legal
+Custom firmware for **HackRF One + PortaPack H2/H2+** dedicated to **TETRA**: listen to clear (unencrypted) calls
+from the touch screen, with cell search, trunk following, talkgroups, private calls, SDS and LIP positions on a map.
 
-Este proyecto es para **investigación y aprendizaje** sobre el estándar TETRA.
+## Legal notice
 
-- Escuchar comunicaciones que no van dirigidas a ti, o difundir o aprovechar su contenido, **puede ser delito**
-  según el país (en España, por ejemplo, el secreto de las comunicaciones y el artículo 197 del Código Penal).
-  Infórmate de la ley de tu país antes de usarlo: **la responsabilidad del uso es solo tuya**.
-- Solo recibe. **No descifra**: las llamadas cifradas (TEA) se detectan y no se reproducen.
-- No difundas lo que oigas ni las posiciones de los terminales, y no lo uses para entorpecer a ningún servicio.
-- Se ofrece tal cual, sin garantía de ningún tipo (ver [LICENSE](LICENSE)). Grabar un firmware propio en el
-  HackRF lo haces bajo tu responsabilidad; guarda antes una copia del que tengas.
-- Sin relación con ETSI, con los fabricantes de equipos TETRA ni con ningún operador de red.
+This project is for **research and learning** about the TETRA standard.
 
-## Cadena de recepción
+- Listening to communications not addressed to you, or disclosing or making use of their content, **may be a crime**
+  depending on your country (in Spain, for example, secrecy of communications and article 197 of the Criminal Code).
+  Check the law of your country before using it: **you alone are responsible for how you use it**.
+- Receive only. **It does not decrypt**: encrypted calls (TEA) are detected and not played.
+- Do not disclose what you hear or the positions of terminals, and do not use it to interfere with any service.
+- Provided as is, without warranty of any kind (see [LICENSE](LICENSE)). Flashing a custom firmware to the HackRF
+  is at your own risk; keep a copy of the one you have first.
+- Not affiliated with ETSI, with TETRA equipment manufacturers or with any network operator.
 
-Demodulador π/4-DQPSK propio → ráfagas, BSCH, AACH y señalización MAC → voz TCH/S → decodificador de canal
-(idéntico a ETSI) → ACELP de mbelib-neo → altavoz. Todo corre en el HackRF (M4 para la banda base, M0 para la
-interfaz), sobre la capa de hardware de Mayhem. Más detalle en [ARQUITECTURA.md](ARQUITECTURA.md).
+## Receive chain
 
-## Estructura
+Own π/4-DQPSK demodulator → bursts, BSCH, AACH and MAC signalling → TCH/S voice → channel decoder (identical to
+ETSI) → mbelib-neo ACELP → speaker. Everything runs on the HackRF (M4 for baseband, M0 for the user interface), on
+top of Mayhem's hardware layer. More detail in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-| Ruta | Qué es |
+The user interface of the firmware is in Spanish.
+
+## Layout
+
+| Path | What it is |
 |---|---|
-| `firmware-dv/` | Código propio: app Tetra DV (`application/tetra_dv`), procesador de banda base (`baseband/proc_tetra_dv.cpp`), decodificadores TETRA (`common/tetra_*.hpp`), parches a Mayhem (`patches/`) y ficheros de la SD (`sdcard/`). |
-| `tetra-host/` | Los mismos decodificadores compilados en el ordenador para validarlos con capturas (`make`). |
-| `tools/` | Compilación (`fw_build_tetra.sh`), consola USB del aparato (`ppsd.py`), depuración y teselas de mapa (`render_tiles.py`). |
-| `webflasher/` | Página para grabar el firmware desde Chrome/Edge (Web Serial). |
-| `mayhem/`, `mbelib-neo/` | Submódulos fijados a una versión: capa de hardware y vocoder ACELP. |
+| `firmware-dv/` | Own code: Tetra DV app (`application/tetra_dv`), baseband processor (`baseband/proc_tetra_dv.cpp`), TETRA decoders (`common/tetra_*.hpp`), patches to Mayhem (`patches/`) and SD card files (`sdcard/`). |
+| `tetra-host/` | The same decoders built on a PC to validate them against captures (`make`). |
+| `tools/` | Build (`fw_build_tetra.sh`), the device's USB console (`ppsd.py`), debugging and map tiles (`render_tiles.py`). |
+| `webflasher/` | Page to flash the firmware from Chrome/Edge (Web Serial), published at https://pyopower.github.io/portapack-tetra/. |
+| `mayhem/`, `mbelib-neo/` | Submodules pinned to one version: hardware layer and ACELP vocoder. |
 
-## Compilar
+## Build
 
 ```bash
-git clone --recurse-submodules <este repo>
-# compilador oficial que pide Mayhem (Arm GNU Toolchain 9-2019-q4-major) descomprimido en toolchain/, y lz4
-firmware-dv/setup.sh                        # aplica los parches a Mayhem y genera las tablas del ACELP (una vez)
+git clone --recurse-submodules https://github.com/pyopower/portapack-tetra.git
+# the official compiler Mayhem requires (Arm GNU Toolchain 9-2019-q4-major) unpacked in toolchain/, and lz4
+firmware-dv/setup.sh                        # applies the Mayhem patches and generates the ACELP tables (once)
 tools/fw_build_tetra.sh                     # → mayhem/build-tetra/firmware/portapack-mayhem-firmware.bin
 ```
 
-Se graba como cualquier firmware de Mayhem: copiar el `.bin` a `/FIRMWARE` de la SD y abrir
-*Utilities → Flash Utility*, o con la página de `webflasher/` (aún sin probar con el aparato). Para volver atrás, lo mismo con el `.bin` de Mayhem.
+It is flashed like any Mayhem firmware: copy the `.bin` to `/FIRMWARE` on the SD card and open
+*Utilities → Flash Utility*, or use the [web flasher](https://pyopower.github.io/portapack-tetra/) (experimental).
+To go back, do the same with a Mayhem `.bin`.
 
-## Pruebas en el ordenador
+## Tests on a PC
 
-`tetra-host/` compila sin dependencias `tetra_iq` (I/Q → bits) y `tetra_sig_host` (señalización). Para comparar
-la voz con la referencia de ETSI (`speech_cmp`, `tetra_voice_host`) hace falta descargar antes su código con
-`tools/get_etsi_codec.sh`: tiene copyright de ETSI y no se incluye en este repositorio.
+`tetra-host/` builds `tetra_iq` (I/Q → bits) and `tetra_sig_host` (signalling) with no dependencies. To compare the
+voice against the ETSI reference (`speech_cmp`, `tetra_voice_host`) download its code first with
+`tools/get_etsi_codec.sh`: it is copyright ETSI and is not included in this repository.
 
-## Licencia
+## License
 
-GPL-3.0-or-later (usa mbelib-neo, que es GPL-3.0-or-later; Mayhem es GPL-2.0-or-later).
+GPL-3.0-or-later (it uses mbelib-neo, which is GPL-3.0-or-later; Mayhem is GPL-2.0-or-later).
 
-Las tablas del ACELP (*codebooks* LSP y de ganancia) son datos de ETSI EN 300 395-2 con copyright de ETSI y no
-están cubiertas por la GPL. Este repositorio no las incluye: `firmware-dv/setup.sh` las genera desde el submódulo
-mbelib-neo (ver su `LICENSES/LicenseRef-ETSI-EN-300-395-2-data.txt`). Si vas a distribuir el firmware ya compilado,
-ten en cuenta que las lleva dentro.
+The ACELP tables (LSP and gain codebooks) are ETSI EN 300 395-2 data, copyright ETSI, and are not covered by the
+GPL. This repository does not include them: `firmware-dv/setup.sh` generates them from the mbelib-neo submodule (see
+its `LICENSES/LicenseRef-ETSI-EN-300-395-2-data.txt`). A compiled firmware does contain them.
 
-Las teselas generadas con `tools/render_tiles.py` salen de datos de
-OpenStreetMap (© colaboradores de OpenStreetMap, ODbL).
+Map tiles generated with `tools/render_tiles.py` come from OpenStreetMap data (© OpenStreetMap contributors, ODbL).

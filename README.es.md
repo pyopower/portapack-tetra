@@ -47,6 +47,9 @@ tools/fw_build_tetra.sh                     # → mayhem/build-tetra/firmware/po
 Se graba como cualquier firmware de Mayhem: copiar el `.bin` a `/FIRMWARE` de la SD y abrir
 *Utilities → Flash Utility*, o con el [flasher web](https://pyopower.github.io/portapack-tetra/) (experimental). Para volver atrás, lo mismo con el `.bin` de Mayhem.
 
+GitHub Actions lo compila en cada push (el `.bin` queda en los *artifacts* de la ejecución). Al subir una etiqueta
+`v*` crea además la release y publica la versión en el flasher web.
+
 ## Pruebas en el ordenador
 
 `tetra-host/` compila sin dependencias `tetra_iq` (I/Q → bits) y `tetra_sig_host` (señalización). Para comparar

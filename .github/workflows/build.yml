@@ -1,0 +1,73 @@
+# Builds the TETRA firmware on every push and pull request (the .bin is kept as a workflow artifact).
+# A tag v* also creates the GitHub release with the .bin and publishes it in the web flasher (gh-pages).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ARM_TC: gcc-arm-none-eabi-9-2019-q4-major
+  ARM_TC_URL: https://developer.arm.com/-/media/Files/downloads/gnu-rm/9-2019q4/RC2.1/gcc-arm-none-eabi-9-2019-q4-major-x86_64-linux.tar.bz2?revision=6e63531f-8cb1-40b9-bbfc-8a57cdfc01b4&la=en&hash=F761343D43A0587E8AC0925B723C04DBFB848339
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build lz4 python3-yaml
+
+      - name: Toolchain cache
+        id: tc
+        uses: actions/cache@v4
+        with:
+          path: toolchain/${{ env.ARM_TC }}
+          key: ${{ env.ARM_TC }}-x86_64
+
+      - name: Toolchain download
+        if: steps.tc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p toolchain
+          curl -fsSL -o /tmp/tc.tar.bz2 "$ARM_TC_URL"
+          tar -xjf /tmp/tc.tar.bz2 -C toolchain
+          test -x toolchain/$ARM_TC/bin/arm-none-eabi-gcc
+
+      - name: Setup (Mayhem patches, ACELP tables)
+        run: firmware-dv/setup.sh
+
+      - name: Build
+        run: |
+          tools/fw_build_tetra.sh || { tail -50 mayhem/build-tetra/fw_build.log; exit 1; }
+          NAME=portapack-tetra-${GITHUB_REF_NAME//\//-}
+          [ "$GITHUB_REF_TYPE" = tag ] || NAME=portapack-tetra-$(git rev-parse --short HEAD)
+          cp mayhem/build-tetra/firmware/portapack-mayhem-firmware.bin $NAME.bin
+          echo "NAME=$NAME" >> $GITHUB_ENV
+          sha256sum $NAME.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.bin
+
+      - name: Release and web flasher
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
+            --notes "Firmware $GITHUB_REF_NAME. Flash it with https://pyopower.github.io/portapack-tetra/ or Utilities → Flash Utility. Read the legal notice in the README first. The firmware contains ETSI EN 300 395-2 codec tables (copyright ETSI)."
+          gh release upload "$GITHUB_REF_NAME" "$NAME.bin" --clobber
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          webflasher/publish.sh "$NAME" "Versión $GITHUB_REF_NAME." "Release $GITHUB_REF_NAME." stable "$NAME.bin"

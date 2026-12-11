@@ -49,6 +49,9 @@ It is flashed like any Mayhem firmware: copy the `.bin` to `/FIRMWARE` on the SD
 *Utilities → Flash Utility*, or use the [web flasher](https://pyopower.github.io/portapack-tetra/) (experimental).
 To go back, do the same with a Mayhem `.bin`.
 
+GitHub Actions builds it on every push (the `.bin` is in the run's artifacts). Pushing a tag `v*` also creates the
+release and publishes the version in the web flasher.
+
 ## Tests on a PC
 
 `tetra-host/` builds `tetra_iq` (I/Q → bits) and `tetra_sig_host` (signalling) with no dependencies. To compare the

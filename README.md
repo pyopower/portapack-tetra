@@ -4,6 +4,8 @@
 
 Custom firmware for **HackRF One + PortaPack H2/H2+** dedicated to **TETRA**: listen to clear (unencrypted) calls
 from the touch screen, with cell search, trunk following, talkgroups, private calls, SDS and LIP positions on a map.
+Also **direct mode (DMO)**: calls between terminals without a network, with a band scan and memories, and a short
+data transmitter for a lab.
 
 ## Legal notice
 
@@ -12,7 +14,12 @@ This project is for **research and learning** about the TETRA standard.
 - Listening to communications not addressed to you, or disclosing or making use of their content, **may be a crime**
   depending on your country (in Spain, for example, secrecy of communications and article 197 of the Criminal Code).
   Check the law of your country before using it: **you alone are responsible for how you use it**.
-- Receive only. **It does not decrypt**: encrypted calls (TEA) are detected and not played.
+- **It does not decrypt**: encrypted calls (TEA or end-to-end) are flagged on the screen and not played.
+- **Transmitting**: only short data (SDS) in direct mode and **only between 430 and 440 MHz** (amateur band; the
+  firmware refuses outside it). **Only for licensed amateur radio operators with their own callsign**, and only as
+  far as the law of your country allows: **check it before transmitting**. The firmware asks you to accept this notice
+  before the first transmission. Use low power, preferably by cable with an attenuator to the terminal, and never
+  transmit on the emergency services' bands.
 - Do not disclose what you hear or the positions of terminals, and do not use it to interfere with any service.
 - Provided as is, without warranty of any kind (see [LICENSE](LICENSE)). Flashing a custom firmware to the HackRF
   is at your own risk; keep a copy of the one you have first.
@@ -25,6 +32,20 @@ ETSI) → mbelib-neo ACELP → speaker. Everything runs on the HackRF (M4 for ba
 top of Mayhem's hardware layer. More detail in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 The user interface of the firmware is in Spanish.
+
+## Direct mode (DMO)
+
+**Ajustes → DMO** switches the receiver to direct mode (EN 300 396): terminals talking without the network, directly
+or through a DMO repeater or gateway. It shows the call (group or private, who talks, encrypted or not), plays clear
+speech, and lists the events and short data (log in `/TETRA/dmo.txt`). **RED** goes back to the network mode.
+
+- **SCAN** over a band: spectrum sweeps, each channel with a signal is listened to, and the scan stops on the first
+  DMO call (network carriers and other signals are skipped for a while). DMO channels found go to the memories.
+- **MEM+ / MEM-** keeps or removes the channel; the **memorias** scan goes through them.
+- **TX**: sends a text or status SDS (own ISSI, destination, MCC/MNC: a terminal only listens to its own MNI).
+
+Direct mode is tested with generated signals (libtetra) on a PC; **it still needs testing with real terminals**:
+reports are welcome.
 
 ## Layout
 
@@ -57,6 +78,10 @@ release and publishes the version in the web flasher.
 `tetra-host/` builds `tetra_iq` (I/Q → bits) and `tetra_sig_host` (signalling) with no dependencies. To compare the
 voice against the ETSI reference (`speech_cmp`, `tetra_voice_host`) download its code first with
 `tools/get_etsi_codec.sh`: it is copyright ETSI and is not included in this repository.
+
+Direct mode: `dmo_tx_test` (no dependencies) codes and modulates an SDS as the HackRF's transmitter does and writes it
+at 48 kHz; `make dmo` builds `dmo_oracle` and `dmo_host`, which compare our DMO receiver with
+[libtetra](https://github.com/sp5wwp/libtetra)'s (in `ref/libtetra`).
 
 ## License
 

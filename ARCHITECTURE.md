@@ -5,7 +5,8 @@
 ## Hardware
 
 HackRF One (LPC4320) + PortaPack H2/H2+:
-- **M4** (204 MHz, single precision FPU): baseband, image `PTDV`.
+- **M4** (204 MHz, single precision FPU): baseband, images `PTDV` (network mode), `PTDM` (direct mode receiver)
+  and `PTDT` (direct mode transmitter).
 - **M0**: user interface (screen, touch, SD card, settings).
 - No internal flash: 1 MB firmware in the SPIFI. The hardware layer (ChibiOS, LCD, touch, audio codec, SD card,
   radio, M4 image loading, M0↔M4 messages) is [Mayhem](https://github.com/portapack-mayhem/mayhem-firmware)'s,
@@ -29,7 +30,17 @@ HackRF One (LPC4320) + PortaPack H2/H2+:
 | `common/tetra_mac.hpp` | Signalling: SCH/F, SCH/HD, STCH → MAC-RESOURCE → LLC/MLE/CMCE (D-SETUP, D-CONNECT, D-TX-GRANTED, D-RELEASE…), SYSINFO, neighbours (D-NWRK-BROADCAST), SDS and LIP positions. Usage marker → GSSI to filter by talkgroup. |
 | `baseband/proc_tetra_dv.cpp` | Ties it together: baseband thread (demodulator, BSCH) and voice thread (signalling, channel decoding, mbelib-neo ACELP, interpolation to 24 kHz). Publishes its state in `common/tetra_status.hpp`. |
 
-Encrypted calls are detected and not played.
+Encrypted calls are detected, shown with a padlock and not played.
+
+### Direct mode (DMO, EN 300 396)
+
+| File | What it does |
+|---|---|
+| `common/tetra_burst_demod.hpp` | Burst demodulator: DMO bursts come and go, so instead of a continuous clock loop each burst is found by its training sequence (sync bursts first, then a slot grid), with timing and carrier offset estimated on the burst itself (fourth power of the differential symbols). |
+| `common/tetra_dmo.hpp` | DMO layer 2/3 receiver: DMAC-SYNC, DMAC-DATA, fragments, DM-SETUP / OCCUPIED / TX-CEASED / RELEASE / RESERVED / INFO, DM-SDS; direct, repeater and gateway links; traffic slots for the speech decoder. Same events as libtetra's DMO receiver on its test signals. |
+| `baseband/proc_tetra_dmo.cpp` | Image `PTDM`: channel filters → sample FIFO → DMO thread (burst demodulator + layer 2) → voice thread (as in the network mode). Spectrum mode for the band scan. |
+| `common/tetra_dmo_tx.hpp` | Transmitter layer 2 and channel coding: DM-SDS UDATA (text or status) in DMAC-SYNC + DMAC-FRAG/END, CRC-16, rate 2/3 convolutional code, interleaving, scrambling. |
+| `common/tetra_dmo_mod.hpp`, `baseband/proc_tetra_dmotx.cpp` | Image `PTDT`: π/4-DQPSK, RRC 0.35, 2.304 MS/s, fs/4 above the LO (the LO leakage stays out of the channel). The M0 writes the slots to send into its queue. |
 
 ## User interface (M0)
 
@@ -41,7 +52,8 @@ Encrypted calls are detected and not played.
   (trunk following).
 - **Grupos** (talkgroups): filter of up to 32 talkgroups, in pages.
 - **Info**: cell, encryption, neighbours, channel, SDS, private calls and LIP positions; map with Mayhem's GeoMap.
-- **Ajustes** (settings): gains, band, private calls, volume.
+- **Ajustes** (settings): gains, band, private calls, volume; **DMO** switches to the direct mode screen (call,
+  events, band / memory scan, MEM+, TX of short data on 430-440 MHz only).
 
 ## Files on the SD card
 

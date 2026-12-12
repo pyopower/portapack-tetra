@@ -34,3 +34,18 @@ set_source_files_properties(${DV_TETRA_C} PROPERTIES COMPILE_FLAGS
 # an external app's M0 part and M4 image share the 40 KiB m4_code region (the packer checks the total): the
 # default 32 KiB cap per image is lifted for this one
 target_link_libraries(baseband_tetra_dv.elf -Wl,--defsym=LD_M4_FLASH_LEN=38912)
+
+### Tetra DMO: TETRA direct mode receiver with voice (image PTDM, chosen from the TETRA screen)
+set(MODE_CPPSRC ${DV_DIR}/baseband/proc_tetra_dmo.cpp)
+set(MODE_INCDIR ${DV_DIR}/common ${DV_DIR}/baseband ${DV_NEO}/include ${DV_NEO}/src/internal ${DV_GEN})
+set(MODE_FLAGS "")
+DeclareTargets(PTDM tetra_dmo)
+set_source_files_properties(${DV_DIR}/baseband/proc_tetra_dmo.cpp PROPERTIES COMPILE_FLAGS "-Os -fcx-limited-range ${DV_TETRA_FLAGS}")
+target_sources(baseband_tetra_dmo.elf PRIVATE ${DV_TETRA_C})
+target_link_libraries(baseband_tetra_dmo.elf -Wl,--defsym=LD_M4_FLASH_LEN=38912)
+
+### Tetra DMO TX: TETRA direct mode transmitter (image PTDT, short data for a lab with real terminals)
+set(MODE_CPPSRC ${DV_DIR}/baseband/proc_tetra_dmotx.cpp)
+set(MODE_INCDIR ${DV_DIR}/common ${DV_DIR}/baseband)
+set(MODE_FLAGS "-Os")
+DeclareTargets(PTDT tetra_dmotx)

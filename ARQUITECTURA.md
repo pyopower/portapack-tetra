@@ -5,7 +5,8 @@
 ## Hardware
 
 HackRF One (LPC4320) + PortaPack H2/H2+:
-- **M4** (204 MHz, FPU de precisión simple): banda base, imagen `PTDV`.
+- **M4** (204 MHz, FPU de precisión simple): banda base, imágenes `PTDV` (modo red), `PTDM` (receptor de modo
+  directo) y `PTDT` (transmisor de modo directo).
 - **M0**: interfaz (pantalla, táctil, SD, ajustes).
 - Sin flash interna: firmware de 1 MB en la SPIFI. La capa de hardware (ChibiOS, LCD, táctil, códec de audio, SD,
   radio, carga de imágenes del M4, mensajes M0↔M4) es la de [Mayhem](https://github.com/portapack-mayhem/mayhem-firmware),
@@ -29,7 +30,17 @@ HackRF One (LPC4320) + PortaPack H2/H2+:
 | `common/tetra_mac.hpp` | Señalización: SCH/F, SCH/HD, STCH → MAC-RESOURCE → LLC/MLE/CMCE (D-SETUP, D-CONNECT, D-TX-GRANTED, D-RELEASE…), SYSINFO, vecinas (D-NWRK-BROADCAST), SDS y posiciones LIP. Marcador de uso → GSSI para filtrar por grupo. |
 | `baseband/proc_tetra_dv.cpp` | Une lo anterior: hilo de banda base (demodulador, BSCH) y hilo de voz (señalización, decodificación de canal, ACELP de mbelib-neo, interpolación a 24 kHz). Publica el estado en `common/tetra_status.hpp`. |
 
-Las llamadas cifradas se detectan y no se reproducen.
+Las llamadas cifradas se detectan, se señalan con un candado y no se reproducen.
+
+### Modo directo (DMO, EN 300 396)
+
+| Fichero | Qué hace |
+|---|---|
+| `common/tetra_burst_demod.hpp` | Demodulador por ráfagas: en DMO las ráfagas van y vienen, así que en vez de un lazo de reloj continuo cada ráfaga se busca por su secuencia de entrenamiento (primero las de sincronismo, luego una rejilla de slots), con temporización y desviación de portadora estimadas sobre la propia ráfaga (cuarta potencia de los símbolos diferenciales). |
+| `common/tetra_dmo.hpp` | Capa 2/3 DMO: DMAC-SYNC, DMAC-DATA, fragmentos, DM-SETUP / OCCUPIED / TX-CEASED / RELEASE / RESERVED / INFO, DM-SDS; enlaces directos, por repetidor y por pasarela; slots de tráfico para el decodificador de voz. Mismos eventos que el receptor DMO de libtetra con sus señales de prueba. |
+| `baseband/proc_tetra_dmo.cpp` | Imagen `PTDM`: filtros de canal → FIFO de muestras → hilo DMO (demodulador por ráfagas + capa 2) → hilo de voz (como en modo red). Modo espectro para el scan por banda. |
+| `common/tetra_dmo_tx.hpp` | Capa 2 y codificación de canal del transmisor: DM-SDS UDATA (texto o estado) en DMAC-SYNC + DMAC-FRAG/END, CRC-16, código convolucional 2/3, entrelazado, aleatorización. |
+| `common/tetra_dmo_mod.hpp`, `baseband/proc_tetra_dmotx.cpp` | Imagen `PTDT`: π/4-DQPSK, RRC 0,35, 2,304 MS/s, fs/4 por encima del oscilador local (su fuga queda fuera del canal). El M0 escribe en su cola los slots a enviar. |
 
 ## Interfaz (M0)
 
@@ -41,7 +52,8 @@ Las llamadas cifradas se detectan y no se reproducen.
   (seguimiento troncal).
 - **Grupos**: filtro de hasta 32 grupos, por páginas.
 - **Info**: célula, cifrado, vecinas, canal, SDS, llamadas privadas y posiciones LIP; mapa con el GeoMap de Mayhem.
-- **Ajustes**: ganancias, banda, privadas, volumen.
+- **Ajustes**: ganancias, banda, privadas, volumen; **DMO** pasa a la pantalla de modo directo (llamada, eventos,
+  scan por banda o memorias, MEM+, TX de mensajes cortos solo en 430-440 MHz).
 
 ## Ficheros en la SD
 

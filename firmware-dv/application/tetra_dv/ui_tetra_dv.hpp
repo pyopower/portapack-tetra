@@ -19,6 +19,10 @@
 #include "radio_state.hpp"
 #include "message.hpp"
 #include "../../../../../firmware-dv/common/tetra_status.hpp"
+#include "../../../../../firmware-dv/common/tetra_dmo_status.hpp"
+#include "../../../../../firmware-dv/common/tetra_dmotx_status.hpp"
+#include "../../../../../firmware-dv/common/tetra_dmo_tx.hpp"
+#include "ui_textentry.hpp"
 
 using namespace ui;
 
@@ -55,7 +59,12 @@ struct TetraModel {
     uint8_t n_nb{0};
     uint32_t follow_hz{0};   // the call is on this traffic carrier (0 = on the control carrier)
     uint32_t act_gssi[8]{};
-    uint8_t act_marker[8]{}, act_flags[8]{};   // flags: 1 encrypted or data, 2 playing, 4 not chosen, 8 private
+    uint8_t act_marker[8]{}, act_flags[8]{};   // flags: 1 encrypted or data, 2 playing, 4 not chosen, 8 private,
+                                               // 16 encrypted
+    // an encrypted call on the air (not played): shown when nothing is being played
+    bool enc_on{false};
+    uint32_t enc_gssi{0}, enc_party{0};
+    uint8_t enc_marker{0}, enc_count{0};
     struct Past { uint8_t hh, mm; uint32_t gssi, secs; bool priv; } past[HISTORY]{};
     int n_past{0};
 };
@@ -85,7 +94,7 @@ class TetraCard : public Widget {
 class TopStatus : public TetraCard {
    public:
     using TetraCard::TetraCard;
-    uint32_t key() const override { return (m_.synced ? 1U : 0U) | (m_.searching ? 2U : 0U); }
+    uint32_t key() const override { return (m_.synced ? 1U : 0U) | (m_.searching ? 2U : 0U) | (m_.enc_on ? 4U : 0U); }
     void paint(Painter& p) override;
 };
 class CellCard : public TetraCard {
@@ -241,7 +250,7 @@ class TetraGroupsView : public View {
 class TetraSettingsView : public View {
    public:
     TetraSettingsView(NavigationView& nav, bool auto_search, uint32_t lo, uint32_t hi, uint8_t* priv_mode, uint8_t* wake,
-                      std::function<void(bool, uint32_t, uint32_t)> on_done);
+                      std::function<void(bool, uint32_t, uint32_t)> on_done, std::function<void()> on_dmo = nullptr);
     void focus() override;
     std::string title() const override { return "Ajustes TETRA"; };
 
@@ -285,10 +294,14 @@ class TetraSettingsView : public View {
     OptionsField field_wake{{UI_POS_X(21), 224}, 2, {{"no", 0}, {"si", 1}}};
     Text text_info{{UI_POS_X(0), 246, screen_width, 16}, "Nombres: /TETRA/grupos.txt"};
     bool setting_plan_{false};
+    std::function<void()> on_dmo_;
+    Button button_dmo{{2, 266, 62, 32}, "DMO"};   // to the direct mode receiver
     Button button_ok{{68, 266, 104, 32}, "Aceptar"};
 };
 
 class TetraDvView : public View {
+    friend class TetraDmoView;
+
    public:
     TetraDvView(NavigationView& nav);
     ~TetraDvView();
@@ -476,6 +489,278 @@ class TetraDvView : public View {
             const auto message = static_cast<const FreqChangeCommandMessage*>(p);
             this->field_frequency.set_value(message->freq);
         }};
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Direct mode (DMO, image PTDM): terminals talking to each other without the network, directly or through a DMO
+// repeater or gateway. One channel: the call on it (who calls whom, who talks, encrypted or not), the last events
+// and short data. Frequency and gains kept apart from the network mode (SETTINGS/tetra_dmo.ini).
+
+struct DmoModel {
+    bool tracking{false};
+    int32_t afc_hz{0};
+    int16_t power_db10{-1200};
+    uint8_t quality{0};
+    uint32_t freq{0};
+    bool in_call{false}, traffic{false}, group{false}, enc{false};
+    uint8_t comm{0};
+    uint16_t relay{0};
+    uint32_t dst{0}, talker{0}, last_talker{0};
+    uint16_t voice{0};
+    uint32_t secs{0};
+    uint32_t crc_good{0}, crc_bad{0}, bursts{0};
+    // scan
+    bool scanning{false};
+    std::string scan_text{};
+    uint8_t scan_pct{0};
+    uint16_t n_excl{0};
+    static constexpr int LINES = 6;
+    std::string lines[LINES]{};   // newest first
+    uint8_t line_col[LINES]{};    // 0 normal, 1 encrypted, 2 short data
+    uint32_t lines_seq{0};
+};
+
+class DmoCard : public Widget {
+   public:
+    DmoCard(Rect r, const DmoModel& m, const GroupName* names, const int& n_names)
+        : Widget{r}, m_{m}, names_{names}, n_names_{n_names} {}
+    void update() {
+        const uint32_t k = key();
+        if (k != key_) { key_ = k; set_dirty(); }
+    }
+
+   protected:
+    virtual uint32_t key() const = 0;
+    const char* name_of(uint32_t g) const;
+    static uint32_t mix(uint32_t h, uint32_t v) { return (h ^ v) * 16777619U; }
+    const DmoModel& m_;
+    const GroupName* names_;
+    const int& n_names_;
+    uint32_t key_{0xFFFFFFFFU};
+};
+class DmoTop : public DmoCard {
+   public:
+    using DmoCard::DmoCard;
+    uint32_t key() const override;
+    void paint(Painter& p) override;
+};
+class DmoSignal : public DmoCard {
+   public:
+    using DmoCard::DmoCard;
+    uint32_t key() const override;
+    void paint(Painter& p) override;
+};
+class DmoCall : public DmoCard {
+   public:
+    using DmoCard::DmoCard;
+    uint32_t key() const override;
+    void paint(Painter& p) override;
+};
+class DmoLog : public DmoCard {
+   public:
+    using DmoCard::DmoCard;
+    uint32_t key() const override;
+    void paint(Painter& p) override;
+};
+
+class TetraDmoView : public View {
+   public:
+    TetraDmoView(NavigationView& nav);
+    ~TetraDmoView();
+    void focus() override;
+    std::string title() const override { return "TETRA DMO"; };
+
+   private:
+    void on_status(tetra_dmo_status_t& s);
+    void on_frame();
+    void add_line(const std::string& s, uint8_t col);
+    void on_event(const tetra_dmo_status_t::Event& e);
+    void on_sds(const tetra_dmo_status_t::Sds& e);
+    std::string party(uint32_t ssi, bool group) const;
+    void update_cards();
+    void save();
+    // the transmitter view takes the baseband: the receiver stops while it is open
+    void rx_stop();
+    void rx_start();
+    // scan: the band swept by spectrum (1 MHz steps), each channel clearly above the noise listened to for 1.5 s:
+    // a DMO sync burst stops the scan there (until the call ends), a network's marks the carrier for 30 min, anything
+    // else for 2 min
+    enum class Scan : uint8_t { Off, Shot, Dwell, Hold };
+    void scan_start();
+    void scan_stop();
+    void scan_tune(uint32_t f);
+    void scan_shot(const tetra_dmo_status_t& s);
+    void scan_next();
+    void scan_step(const tetra_dmo_status_t& s);
+    bool excluded(uint32_t hz) const;
+    void exclude(uint32_t hz, uint32_t secs);
+    // memories: DMO channels kept on the SD card (found by the band scan, or MEM+); the memory scan listens to each
+    static constexpr int MAX_MEM = 16;
+    uint32_t mem_[MAX_MEM]{};
+    int n_mem_{0};
+    int mem_find(uint32_t hz) const;
+    bool mem_add(uint32_t hz);
+    void mem_remove(uint32_t hz);
+    void mem_button();
+    bool scan_mem_{false};          // the scan running goes through the memories
+    Scan scan_{Scan::Off};
+    bool scan_tuning_{false};
+    uint32_t shot_lo_{0}, shot_seq_{0}, shot_wait_{0};
+    struct Cand { uint32_t hz; float snr; };
+    static constexpr int MAX_CAND = 16;
+    Cand cand_[MAX_CAND]{};
+    int n_cand_{0}, i_cand_{0};
+    struct Excl { uint32_t hz, until; };
+    static constexpr int MAX_EXCL = 48;
+    Excl excl_[MAX_EXCL]{};
+    uint32_t dwell_frames_{0}, dwell_dmo0_{0}, dwell_tmo0_{0}, hold_bursts_{0}, hold_quiet_{0};
+    uint32_t sweeps_{0};
+
+    NavigationView& nav_;
+    RxRadioState radio_state_{0 /* keep frequency */, 1750000 /* filter */, 3072000 /* sampling */};
+    app_settings::SettingsManager settings_{"rx_tetra_dmo", app_settings::Mode::RX};
+    uint32_t scan_lo_{380}, scan_hi_{400};   // MHz
+    uint8_t scan_src_{0};                     // 0 band, 1 memories
+    std::string saved_mem_{};                 // "390112500,390137500" 
+    uint32_t saved_freq_{0};
+    uint8_t saved_lna_{0xFF}, saved_vga_{0xFF}, saved_amp_{0xFF}, saved_volume_{0xFF};
+    SettingsStore store_{
+        "tetra_dmo"sv,
+        {{"freq"sv, &saved_freq_},
+         {"lna"sv, &saved_lna_},
+         {"vga"sv, &saved_vga_},
+         {"amp"sv, &saved_amp_},
+         {"volumen"sv, &saved_volume_},
+         {"scan_lo"sv, &scan_lo_},
+         {"scan_hi"sv, &scan_hi_},
+         {"scan_modo"sv, &scan_src_},
+         {"memorias"sv, &saved_mem_}}};
+
+    DmoModel model_{};
+    GroupName names_[MAX_NAMES]{};
+    int n_names_{0};
+    tetra_dmo_status_t* m4_{nullptr};
+    uint32_t retune_seq_{0};
+    uint32_t ev_r_{0}, sds_r_{0};
+    bool rings_set_{false};
+    uint32_t frames_{0}, call_frames_{0};
+    uint32_t dirty_frames_{0};
+
+    RxFrequencyField field_frequency{{UI_POS_X(0), 0}, nav_};
+    AudioVolumeField field_volume{{screen_width - 2 * 8, 0}};
+    DmoTop top_{{104, 0, 104, 16}, model_, names_, n_names_};
+    DmoSignal signal_{{2, 18, 236, 36}, model_, names_, n_names_};
+    DmoCall call_{{2, 56, 236, 96}, model_, names_, n_names_};
+    DmoLog log_{{2, 154, 236, 74}, model_, names_, n_names_};
+    Text text_lna{{UI_POS_X(0), 230, 4 * 8, 16}, "LNA"};
+    LNAGainField field_lna{{4 * 8, 230}};
+    Text text_vga{{UI_POS_X(10), 230, 4 * 8, 16}, "VGA"};
+    VGAGainField field_vga{{14 * 8, 230}};
+    Text text_amp{{UI_POS_X(20), 230, 4 * 8, 16}, "AMP"};
+    RFAmpField field_rf_amp{{24 * 8, 230}};
+    Text text_scan{{UI_POS_X(0), 248, 5 * 8, 16}, "Scan"};
+    OptionsField field_scan_src{{UI_POS_X(5), 248}, 8, {{"banda", 0}, {"memorias", 1}}};
+    NumberField field_scan_lo{{UI_POS_X(15), 248}, 3, {100, 999}, 1, ' '};
+    Text text_scan_to{{UI_POS_X(19), 248, 8, 16}, "a"};
+    NumberField field_scan_hi{{UI_POS_X(21), 248}, 3, {100, 999}, 1, ' '};
+    Text text_scan_mhz{{UI_POS_X(25), 248, 3 * 8, 16}, "MHz"};
+    Button button_scan{{2, 268, 57, 34}, "SCAN"};
+    Button button_mem{{61, 268, 57, 34}, "MEM+"};
+    Button button_tx{{120, 268, 57, 34}, "TX"};
+    Button button_net{{179, 268, 59, 34}, "RED"};
+
+    MessageHandlerRegistration message_handler_status{
+        Message::ID::FIFOData,
+        [this](Message* const p) {
+            const auto message = static_cast<const FIFODataMessage*>(p);
+            auto* s = reinterpret_cast<tetra_dmo_status_t*>(const_cast<int8_t*>(message->data));
+            if (s && s->magic == TETRA_DMO_MAGIC) this->on_status(*s);
+        }};
+    MessageHandlerRegistration message_handler_frame_sync{
+        Message::ID::DisplayFrameSync,
+        [this](const Message* const) { this->on_frame(); }};
+    MessageHandlerRegistration message_handler_freqchg{
+        Message::ID::FreqChangeCommand,
+        [this](Message* const p) {
+            const auto message = static_cast<const FreqChangeCommandMessage*>(p);
+            this->field_frequency.set_value(message->freq);
+        }};
+};
+
+// DMO transmitter (image PTDT): short data to terminals in direct mode, for a lab. Only on 430-440 MHz (amateur
+// band): never on the emergency services' TETRA bands. Own ISSI, destination, MNI (MCC / MNC: the terminals listen
+// only to their own), text or status; kept on the SD card (SETTINGS/tetra_dmotx.ini).
+class TetraDmoTxView : public View {
+   public:
+    TetraDmoTxView(NavigationView& nav, uint32_t channel_hz, std::function<void()> on_close);
+    ~TetraDmoTxView();
+    void focus() override;
+    std::string title() const override { return "TETRA DMO TX"; };
+    static constexpr uint32_t TX_LO = 430000000U, TX_HI = 440000000U;
+
+   private:
+    void on_status(tetra_dmotx_status_t& s);
+    void on_frame();
+    void send(bool text);
+    void tx_off();
+    static void put_slot(void* ctx, unsigned n, const uint8_t* slot);
+
+    NavigationView& nav_;
+    uint32_t channel_{0};
+    std::function<void()> on_close_;
+    TxRadioState radio_state_{0 /* frequency */, 1750000 /* bandwidth */, 2304000 /* sampling */};
+    uint32_t issi_{1001}, dst_{9}, mcc_{901}, mnc_{9999}, status_val_{32773};
+    uint8_t gain_{20}, amp_{0};
+    std::string text_{"Hola desde el HackRF"};
+    SettingsStore store_{
+        "tetra_dmotx"sv,
+        {{"issi"sv, &issi_},
+         {"destino"sv, &dst_},
+         {"mcc"sv, &mcc_},
+         {"mnc"sv, &mnc_},
+         {"estado"sv, &status_val_},
+         {"ganancia"sv, &gain_},
+         {"amp"sv, &amp_},
+         {"texto"sv, &text_}}};
+    dv::TetraDmoTx tx_{};
+    tetra_dmotx_status_t* m4_{nullptr};
+    bool sending_{false}, overflow_{false};
+    bool accepted_{false};          // the legal notice accepted (once each time the view opens)
+    uint32_t wait_seq_{0}, frames_{0}, timeout_{0};
+    std::string edit_{};
+
+    Text text_chan{{UI_POS_X(0), 4, screen_width, 16}, ""};
+    Text text_issi{{UI_POS_X(0), 28, 10 * 8, 16}, "Mi ISSI:"};
+    NumberField field_issi{{UI_POS_X(11), 28}, 8, {1, 16777215}, 1, ' '};
+    Text text_dst{{UI_POS_X(0), 48, 10 * 8, 16}, "Destino:"};
+    NumberField field_dst{{UI_POS_X(11), 48}, 8, {1, 16777215}, 1, ' '};
+    Text text_mcc{{UI_POS_X(0), 68, 5 * 8, 16}, "MCC:"};
+    NumberField field_mcc{{UI_POS_X(5), 68}, 4, {0, 1023}, 1, ' '};
+    Text text_mnc{{UI_POS_X(11), 68, 5 * 8, 16}, "MNC:"};
+    NumberField field_mnc{{UI_POS_X(16), 68}, 5, {0, 16383}, 1, ' '};
+    Text text_txt{{UI_POS_X(0), 92, 7 * 8, 16}, "Texto:"};
+    TextField field_text{{UI_POS_X(0), 110, screen_width, 16}, ""};
+    Text text_est{{UI_POS_X(0), 134, 8 * 8, 16}, "Estado:"};
+    NumberField field_status{{UI_POS_X(11), 134}, 5, {0, 65535}, 1, ' '};
+    Text text_gain{{UI_POS_X(0), 158, 12 * 8, 16}, "Ganancia TX:"};
+    NumberField field_gain{{UI_POS_X(13), 158}, 2, {0, 47}, 1, ' '};
+    Checkbox check_amp{{UI_POS_X(17), 154}, 3, "Amp"};
+    Text text_info1{{UI_POS_X(0), 186, screen_width, 16}, "Requiere licencia e indicativo"};
+    Text text_info2{{UI_POS_X(0), 204, screen_width, 16}, "430-440 MHz, mejor con cable"};
+    Text text_state{{UI_POS_X(0), 230, screen_width, 16}, ""};
+    Button button_text{{2, 266, 116, 36}, "ENVIAR TEXTO"};
+    Button button_status{{122, 266, 116, 36}, "ENVIAR ESTADO"};
+
+    MessageHandlerRegistration message_handler_status{
+        Message::ID::FIFOData,
+        [this](Message* const p) {
+            const auto message = static_cast<const FIFODataMessage*>(p);
+            auto* s = reinterpret_cast<tetra_dmotx_status_t*>(const_cast<int8_t*>(message->data));
+            if (s && s->magic == TETRA_DMOTX_MAGIC) this->on_status(*s);
+        }};
+    MessageHandlerRegistration message_handler_frame_sync{
+        Message::ID::DisplayFrameSync,
+        [this](const Message* const) { this->on_frame(); }};
 };
 
 }  // namespace ui::external_app::tetra_dv

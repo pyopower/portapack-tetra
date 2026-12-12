@@ -18,3 +18,7 @@ tetra-host/tetra_sig_host
 firmware-dv/sdcard/TETRA/acelp_lsp.bin
 firmware-dv/baseband/tetra_acelp_tables_ram.c
 firmware-dv/application/tetra_dv/tetra_lsp_flash.hpp
+tetra-host/dmo_tx_test
+tetra-host/dmo_oracle
+tetra-host/dmo_host
+ref/

@@ -4,6 +4,7 @@
 #include "ui_tetra_dv.hpp"
 #include "tetra_lsp_flash.hpp"
 #include <cstring>
+#include <algorithm>
 #include "baseband_api.hpp"
 #include "audio.hpp"
 #include "portapack.hpp"
@@ -45,6 +46,13 @@ void bar(Painter& p, int x, int y, int w, int h, int on, int n, const Color* one
         if (i >= on) c = OFF;
         p.fill_rectangle({x + i * (sw + 2), y, sw, h}, c);
     }
+}
+// padlock (encrypted), 7 x 9 units of u pixels, top left at x, y
+void lock_icon(Painter& p, int x, int y, int u, Color c) {
+    p.fill_rectangle({x + 2 * u, y, 3 * u, u}, c);              // shackle
+    p.fill_rectangle({x + u, y + u, u, 3 * u}, c);
+    p.fill_rectangle({x + 5 * u, y + u, u, 3 * u}, c);
+    p.fill_rectangle({x, y + 4 * u, 7 * u, 5 * u}, c);          // body
 }
 // seven-segment digit: w x h, stroke t
 void seg_digit(Painter& p, char d, int x, int y, int w, int h, int t, Color c) {
@@ -124,6 +132,7 @@ void TopStatus::paint(Painter& p) {
     const Color c = m_.searching ? ORANGE : m_.synced ? GREEN : RED;
     p.fill_rectangle({r.left() + 2, r.top() + 5, 7, 7}, c);
     small(p, r.left() + 13, r.top() + 4, m_.searching ? "BUSCANDO" : m_.synced ? "SINCRO" : "SIN SENAL", c, BG);
+    if (m_.enc_on) lock_icon(p, r.right() - 12, r.top() + 2, 1, RED);   // an encrypted call on the air
 }
 
 uint32_t CellCard::key() const {
@@ -187,12 +196,27 @@ uint32_t CallCard::key() const {
     h = mix(h, m_.gssi); h = mix(h, m_.party); h = mix(h, m_.marker); h = mix(h, m_.tn); h = mix(h, m_.secs);
     h = mix(h, m_.voice / 1500); h = mix(h, m_.follow_hz);
     h = mix(h, m_.priv ? 1U : 0U); h = mix(h, m_.priv_a); h = mix(h, m_.priv_b);
+    h = mix(h, m_.enc_on ? 1U : 0U); h = mix(h, m_.enc_gssi); h = mix(h, m_.enc_party); h = mix(h, m_.enc_marker); h = mix(h, m_.enc_count);
     for (char c : m_.filter_text) h = mix(h, (uint8_t)c);
     return h;
 }
 void CallCard::paint(Painter& p) {
     const Rect r = screen_rect();
     const int x = r.left(), y = r.top();
+    if (!m_.playing && m_.enc_on) {
+        // an encrypted call on the air: who, but no voice
+        card(p, r, "LLAMADA CIFRADA", CARD, RED, RED);
+        lock_icon(p, x + 12, y + 20, 5, RED);
+        const int cx = x + 60;
+        small(p, cx, y + 16, m_.enc_gssi ? "GRUPO" : "CANAL", DIM, CARD);
+        const char* nm = name_of(m_.enc_gssi);
+        text(p, cx, y + 28, m_.enc_gssi ? to_string_dec_uint(m_.enc_gssi) + (nm ? " " + std::string(nm) : std::string(""))
+                                        : "m" + to_string_dec_uint(m_.enc_marker), TXT, CARD);
+        if (m_.enc_party) small(p, cx, y + 50, "habla " + to_string_dec_uint(m_.enc_party), DIM, CARD);
+        small(p, cx, y + 64, "No se puede escuchar", RED, CARD);
+        if (m_.enc_count > 1) small(p, cx, y + 78, "y " + to_string_dec_uint(m_.enc_count - 1) + " cifrada(s) mas", DIM, CARD);
+        return;
+    }
     if (!m_.playing) {
         card(p, r, "LLAMADA");
         text(p, x + 70, y + 30, "Sin llamadas", DIM, CARD);
@@ -269,12 +293,14 @@ void ActiveCard::paint(Painter& p) {
         const bool pv = (f & 8) != 0;
         const std::string t = (pv ? std::string("P") : std::string("")) +
                               (m_.act_gssi[i] ? to_string_dec_uint(m_.act_gssi[i]) : "m" + to_string_dec_uint(m_.act_marker[i]));
-        const int w = (int)t.size() * 8 + 10;
+        const bool enc = (f & 16) != 0;
+        const int w = (int)t.size() * 8 + 10 + (enc ? 10 : 0);
         if (cx + w > x + 230) break;
         const Color bg = (f & 2) ? (pv ? PRIV : GREEN) : (f & 1) ? CHIP_ENC : pv ? CHIP_PRIV : (!m_.act_gssi[i] || (f & 4)) ? CHIP_DIM : CHIP;
         const Color fg = (f & 2) ? Color{0, 0, 0} : pv ? TXT : (!m_.act_gssi[i] || (f & 4)) ? DIM : TXT;
         p.fill_rectangle({cx, y + 15, w, 19}, bg);
-        text(p, cx + 5, y + 17, t, fg, bg);
+        if (enc) lock_icon(p, cx + 4, y + 20, 1, TXT);
+        text(p, cx + 5 + (enc ? 10 : 0), y + 17, t, fg, bg);
         cx += w + 5;
         any = true;
     }
@@ -614,8 +640,9 @@ void TetraGroupsView::finish(bool all) {
 // Settings screen
 
 TetraSettingsView::TetraSettingsView(NavigationView& nav, bool auto_search, uint32_t lo, uint32_t hi,
-                                     uint8_t* priv_mode, uint8_t* wake, std::function<void(bool, uint32_t, uint32_t)> on_done)
-    : nav_{nav}, on_done_{on_done} {
+                                     uint8_t* priv_mode, uint8_t* wake, std::function<void(bool, uint32_t, uint32_t)> on_done,
+                                     std::function<void()> on_dmo)
+    : nav_{nav}, on_done_{on_done}, on_dmo_{on_dmo} {
     add_children({&text_amp, &text_lna, &text_vga, &text_band, &text_to, &text_mhz, &field_rf_amp, &field_lna,
                   &field_vga, &check_auto, &field_plan, &field_lo, &field_hi, &text_screen, &field_screen,
                   &text_bright, &text_priv, &field_priv, &text_wake, &field_wake, &text_info, &button_ok});
@@ -668,6 +695,14 @@ TetraSettingsView::TetraSettingsView(NavigationView& nav, bool auto_search, uint
     };
     field_lo.on_change = typed;
     field_hi.on_change = typed;
+    if (on_dmo_) {
+        add_child(&button_dmo);
+        button_dmo.on_select = [this](Button&) {
+            auto dmo = on_dmo_;
+            nav_.pop();
+            dmo();
+        };
+    }
     button_ok.on_select = [this](Button&) {
         auto done = on_done_;
         const bool a = check_auto.value();
@@ -762,6 +797,11 @@ TetraDvView::TetraDvView(NavigationView& nav)
         nav_.push<TetraSettingsView>(auto_search_, search_lo_, search_hi_, &priv_mode_, &wake_call_, [this](bool a, uint32_t l, uint32_t h) {
             auto_search_ = a; search_lo_ = l; search_hi_ = h;
             save();
+        }, [this]() {
+            // to the direct mode: this view goes (its baseband with it), the DMO view starts its own
+            save();
+            auto& nav = nav_;
+            nav.replace<TetraDmoView>();
         });
     };
 
@@ -1576,6 +1616,18 @@ void TetraDvView::on_status(tetra_dv_status_t& s) {
         model_.priv = s.call_priv != 0; model_.priv_a = s.call_a; model_.priv_b = s.call_b;
         model_.voice = s.audio_level;
     }
+    // encrypted calls on the air: the first of a chosen group if any, else the first
+    model_.enc_on = false; model_.enc_count = 0;
+    for (int pass = 0; pass < 2 && !model_.enc_on; pass++)
+        for (int i = 0; i < 8; i++) {
+            if (!s.markers_active[i] || !(s.active_flags[i] & 16U)) continue;
+            if (pass == 0) model_.enc_count++;
+            bool in = !filter_on_;
+            for (int k = 0; k < MAX_GROUPS; k++) in |= chosen_[k] && chosen_[k] == s.active_gssi[i];
+            if ((pass == 0 && !in) || model_.enc_on) continue;
+            model_.enc_on = true;
+            model_.enc_gssi = s.active_gssi[i]; model_.enc_party = s.active_party[i]; model_.enc_marker = s.markers_active[i];
+        }
     for (int i = 0; i < 8; i++) {
         model_.act_gssi[i] = s.active_gssi[i];
         model_.act_marker[i] = s.markers_active[i];
@@ -1601,6 +1653,704 @@ void TetraDvView::on_status(tetra_dv_status_t& s) {
     fill_info(s);
     if (s.lsp_loaded == 2) { model_.searching = false; model_.mcc = model_.mnc = 0; model_.search_text = "Falta " TETRA_DV_LSP_FILE; }
     update_cards();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Direct mode (DMO)
+
+const char* DmoCard::name_of(uint32_t g) const {
+    for (int i = 0; i < n_names_; i++)
+        if (names_[i].gssi == g) return names_[i].name;
+    return nullptr;
+}
+
+uint32_t DmoTop::key() const {
+    return (m_.tracking ? 1U : 0U) | (m_.enc && m_.in_call ? 2U : 0U) | (m_.scanning ? 4U : 0U);
+}
+void DmoTop::paint(Painter& p) {
+    const Rect r = screen_rect();
+    p.fill_rectangle(r, BG);
+    const Color c = m_.tracking ? GREEN : m_.scanning ? ORANGE : RED;
+    p.fill_rectangle({r.left() + 2, r.top() + 5, 7, 7}, c);
+    small(p, r.left() + 13, r.top() + 4, m_.tracking ? "DMO SINCRO" : m_.scanning ? "DMO SCAN" : "DMO SIN SENAL", c, BG);
+    if (m_.enc && m_.in_call) lock_icon(p, r.right() - 12, r.top() + 2, 1, RED);
+}
+
+uint32_t DmoSignal::key() const {
+    uint32_t h = mix(2166136261U, (uint32_t)(m_.power_db10 / 10));
+    h = mix(h, m_.quality / 5); h = mix(h, (uint32_t)(m_.afc_hz / 100)); h = mix(h, m_.crc_good); h = mix(h, m_.crc_bad);
+    return h;
+}
+void DmoSignal::paint(Painter& p) {
+    const Rect r = screen_rect();
+    const int x = r.left(), y = r.top();
+    card(p, r, nullptr);
+    small(p, x + 6, y + 6, "SENAL", DIM, CARD);
+    const int db = m_.power_db10 / 10;
+    int on = (db + 100) * 12 / 70;
+    bar(p, x + 46, y + 3, 120, 10, on < 0 ? 0 : on > 12 ? 12 : on, 12);
+    small(p, x + 172, y + 5, to_string_dec_int(db) + " dB", TXT, CARD);
+    small(p, x + 6, y + 18, "CALIDAD", DIM, CARD);
+    bar(p, x + 46, y + 17, 120, 7, (m_.quality * 12 + 50) / 100, 12, &CYAN);
+    small(p, x + 172, y + 18, to_string_dec_uint(m_.quality) + "%", TXT, CARD);
+    const int32_t a = m_.afc_hz < 0 ? -m_.afc_hz : m_.afc_hz;
+    small(p, x + 6, y + 28, "AFC " + std::string(m_.afc_hz < 0 ? "-" : "+") + to_string_dec_uint(a / 1000) + "." +
+                                to_string_dec_uint((a / 100) % 10) + " kHz  senalizacion " + to_string_dec_uint(m_.crc_good) +
+                                " ok / " + to_string_dec_uint(m_.crc_bad) + " mal",
+          DIM, CARD);
+}
+
+uint32_t DmoCall::key() const {
+    uint32_t h = mix(2166136261U, (m_.in_call ? 1U : 0U) | (m_.traffic ? 2U : 0U) | (m_.group ? 4U : 0U) | (m_.enc ? 8U : 0U) |
+                                      (m_.tracking ? 16U : 0U));
+    h = mix(h, m_.comm); h = mix(h, m_.relay); h = mix(h, m_.dst); h = mix(h, m_.talker); h = mix(h, m_.last_talker);
+    h = mix(h, m_.secs); h = mix(h, m_.voice / 1500);
+    h = mix(h, m_.scanning ? 1U : 0U); h = mix(h, m_.scan_pct); h = mix(h, m_.n_excl);
+    for (char c : m_.scan_text) h = mix(h, (uint8_t)c);
+    return h;
+}
+void DmoCall::paint(Painter& p) {
+    const Rect r = screen_rect();
+    const int x = r.left(), y = r.top();
+    if (!m_.in_call && m_.scanning) {
+        card(p, r, "SCAN DMO", CARD, ORANGE, ORANGE);
+        text(p, x + 6, y + 16, "Buscando llamadas...", ORANGE, CARD);
+        small(p, x + 6, y + 38, m_.scan_text, TXT, CARD);
+        bar(p, x + 6, y + 52, 224, 6, (m_.scan_pct + 5) / 10, 10, &ORANGE);
+        if (m_.n_excl) small(p, x + 6, y + 66, to_string_dec_uint(m_.n_excl) + " canales descartados (red u otras senales)", DIM, CARD);
+        small(p, x + 6, y + 80, "Para en la primera llamada DMO", DIM, CARD);
+        return;
+    }
+    if (!m_.in_call) {
+        card(p, r, "LLAMADA");
+        text(p, x + 62, y + 34, m_.tracking ? "Canal libre" : "Sin llamadas", DIM, CARD);
+        small(p, x + 30, y + 58, "Terminales en directo, repetidor o pasarela", DIM, CARD);
+        return;
+    }
+    static const char* const COMM[4] = {"DIRECTO", "REPETIDOR", "PASARELA", "REPETIDOR+PASARELA"};
+    const bool enc = m_.enc;
+    const Color edge = enc ? RED : m_.group ? GREEN : PRIV;
+    const Color bg = enc ? CARD : CALL_BG;
+    std::string title = enc ? "LLAMADA CIFRADA" : m_.group ? "EN EL AIRE" : "LLAMADA PRIVADA";
+    card(p, r, title.c_str(), bg, edge, edge);
+    std::string via = COMM[m_.comm & 3U];
+    if (m_.comm && m_.relay) via += " " + to_string_dec_uint(m_.relay);
+    small(p, x + 230 - (int)via.size() * 5, y + 3, via, DIM, bg);
+    int cx;
+    if (enc) {
+        lock_icon(p, x + 12, y + 20, 5, RED);
+        cx = x + 60;
+    } else {
+        // the called group (or party) in big digits
+        const std::string g = m_.dst ? to_string_dec_uint(m_.dst) : "?";
+        const int n = (int)g.size();
+        int dw = n <= 3 ? 30 : 118 / n - 8;
+        if (dw < 10) dw = 10;
+        const int t = dw >= 24 ? 6 : dw >= 16 ? 4 : 3;
+        for (int i = 0; i < n; i++) seg_digit(p, g[i], x + 10 + i * (dw + 8), y + 16, dw, 54, t, edge);
+        cx = x + 136;
+    }
+    small(p, cx, y + 14, m_.group ? "GRUPO" : "LLAMA A", DIM, bg);
+    const char* nm = name_of(m_.dst);
+    if (enc) text(p, cx, y + 26, (m_.dst ? to_string_dec_uint(m_.dst) : std::string("?")) + (nm ? " " + std::string(nm) : std::string("")), TXT, bg);
+    else text(p, cx, y + 26, nm ? std::string(nm) : (m_.dst ? to_string_dec_uint(m_.dst) : std::string("?")), TXT, bg);
+    text(p, cx, y + 44, mmss(m_.secs), TXT, bg);
+    if (m_.talker) small(p, cx, y + 64, "habla " + to_string_dec_uint(m_.talker), TXT, bg);
+    else small(p, cx, y + 64, m_.last_talker ? "en espera (ult. " + to_string_dec_uint(m_.last_talker) + ")" : "en espera", DIM, bg);
+    if (enc) {
+        small(p, x + 6, y + 82, "No se puede escuchar", RED, bg);
+        return;
+    }
+    small(p, x + 6, y + 82, "VOZ", DIM, bg);
+    int on = 0;
+    for (uint32_t v = m_.voice; v > 0 && on < 20; v >>= 1) on++;
+    on = on * 20 / 15;
+    bar(p, x + 28, y + 81, 202, 9, on > 20 ? 20 : on, 20);
+}
+
+uint32_t DmoLog::key() const {
+    return m_.lines_seq;
+}
+void DmoLog::paint(Painter& p) {
+    const Rect r = screen_rect();
+    card(p, r, "ULTIMOS EVENTOS");
+    bool any = false;
+    for (int i = 0; i < DmoModel::LINES; i++) {
+        if (m_.lines[i].empty()) continue;
+        const Color c = m_.line_col[i] == 1 ? RED : m_.line_col[i] == 2 ? CYAN : (i == 0 ? TXT : DIM);
+        small(p, r.left() + 5, r.top() + 13 + i * 10, m_.lines[i].substr(0, 45), c, CARD);
+        any = true;
+    }
+    if (!any) small(p, r.left() + 6, r.top() + 16, "ninguno", DIM, CARD);
+}
+
+TetraDmoView::TetraDmoView(NavigationView& nav)
+    : nav_{nav} {
+    baseband::run_image(portapack::spi_flash::image_tag_t{'P', 'T', 'D', 'M'});
+    add_children({&field_frequency, &field_volume, &top_, &signal_, &call_, &log_, &text_lna, &field_lna, &text_vga,
+                  &field_vga, &text_amp, &field_rf_amp, &text_scan, &field_scan_src, &field_scan_lo, &text_scan_to,
+                  &field_scan_hi, &text_scan_mhz, &button_scan, &button_mem, &button_tx, &button_net});
+    button_tx.on_select = [this](Button&) {
+        if (scan_ != Scan::Off) scan_stop();
+        save();
+        rx_stop();
+        nav_.push<TetraDmoTxView>(receiver_model.target_frequency(), [this]() { rx_start(); });
+    };
+    {
+        uint32_t v = 0;
+        for (char c : saved_mem_ + ",") {
+            if (c >= '0' && c <= '9') v = v * 10 + (uint32_t)(c - '0');
+            else { if (v && n_mem_ < MAX_MEM && mem_find(v) < 0) mem_[n_mem_++] = v; v = 0; }
+        }
+    }
+    field_scan_src.set_by_value(scan_src_);
+    field_scan_src.on_change = [this](size_t, OptionsField::value_t v) {
+        scan_src_ = (uint8_t)v;
+        dirty_frames_ = 1;
+        if (scan_ != Scan::Off) { scan_stop(); scan_start(); }
+    };
+    button_mem.on_select = [this](Button&) {
+        const uint32_t f = receiver_model.target_frequency();
+        if (mem_find(f) >= 0) { mem_remove(f); add_line("Memoria borrada " + mhz(f) + to_string_dec_uint((f / 100) % 10), 0); }
+        else if (mem_add(f)) add_line("Memoria " + mhz(f) + to_string_dec_uint((f / 100) % 10) + " (" + to_string_dec_uint(n_mem_) + ")", 2);
+        else add_line("Memorias llenas (" + to_string_dec_uint(MAX_MEM) + ")", 1);
+        mem_button();
+        save();
+    };
+    n_names_ = TetraDvView::load_name_file(u"/TETRA/grupos.txt", names_, MAX_NAMES);
+
+    field_frequency.updated = [this](rf::Frequency f) {
+        retune_seq_++;
+        if (m4_) m4_->retune_seq = retune_seq_;
+        model_.freq = f;
+        if (scan_tuning_) return;
+        if (scan_ != Scan::Off) scan_stop();   // typed by hand: the scan stops there
+        saved_freq_ = f;
+        dirty_frames_ = 1;
+    };
+    field_scan_lo.set_value(scan_lo_);
+    field_scan_hi.set_value(scan_hi_);
+    field_scan_lo.on_change = [this](int32_t v) { scan_lo_ = (uint32_t)v; dirty_frames_ = 1; };
+    field_scan_hi.on_change = [this](int32_t v) { scan_hi_ = (uint32_t)v; dirty_frames_ = 1; };
+    button_scan.on_select = [this](Button&) {
+        if (scan_ == Scan::Off) scan_start();
+        else scan_stop();
+    };
+    field_frequency.set_step(6250);
+    if (saved_freq_) field_frequency.set_value(saved_freq_);
+    if (saved_lna_ != 0xFF) receiver_model.set_lna(saved_lna_);
+    if (saved_vga_ != 0xFF) receiver_model.set_vga(saved_vga_);
+    if (saved_amp_ != 0xFF) receiver_model.set_rf_amp(saved_amp_ != 0);
+    if (saved_volume_ != 0xFF) field_volume.set_value(saved_volume_);
+
+    button_net.on_select = [this](Button&) {
+        save();
+        auto& nav = nav_;
+        nav.replace<TetraDvView>();
+    };
+
+    model_.freq = receiver_model.target_frequency();
+    update_cards();
+    audio::set_rate(audio::Rate::Hz_24000);
+    audio::output::start();
+    receiver_model.enable();
+}
+
+TetraDmoView::~TetraDmoView() {
+    if (scan_ != Scan::Off) receiver_model.set_baseband_bandwidth(1750000);
+    audio::output::stop();
+    receiver_model.disable();
+    baseband::shutdown();
+}
+
+void TetraDmoView::rx_stop() {
+    audio::output::stop();
+    receiver_model.disable();
+    baseband::shutdown();
+    m4_ = nullptr;
+}
+
+void TetraDmoView::rx_start() {
+    baseband::run_image(portapack::spi_flash::image_tag_t{'P', 'T', 'D', 'M'});
+    rings_set_ = false;
+    audio::set_rate(audio::Rate::Hz_24000);
+    audio::output::start();
+    receiver_model.enable();
+}
+
+void TetraDmoView::focus() {
+    button_net.focus();
+}
+
+void TetraDmoView::save() {
+    if (scan_ == Scan::Off) saved_freq_ = receiver_model.target_frequency();
+    saved_mem_.clear();
+    for (int i = 0; i < n_mem_; i++) saved_mem_ += (i ? "," : "") + to_string_dec_uint(mem_[i]);
+    saved_lna_ = receiver_model.lna();
+    saved_vga_ = receiver_model.vga();
+    saved_amp_ = receiver_model.rf_amp() ? 1 : 0;
+    saved_volume_ = receiver_model.normalized_headphone_volume();
+    store_.save();
+    dirty_frames_ = 0;
+}
+
+void TetraDmoView::update_cards() {
+    top_.update(); signal_.update(); call_.update(); log_.update();
+}
+
+std::string TetraDmoView::party(uint32_t ssi, bool group) const {
+    if (!ssi) return "?";
+    std::string s = (group ? "G" : "") + to_string_dec_uint(ssi);
+    for (int i = 0; i < n_names_; i++)
+        if (names_[i].gssi == ssi) { s += std::string(" ") + names_[i].name; break; }
+    return s;
+}
+
+void TetraDmoView::add_line(const std::string& s, uint8_t col) {
+    rtc::RTC dt;
+    rtc_time::now(dt);
+    for (int i = DmoModel::LINES - 1; i > 0; i--) { model_.lines[i] = model_.lines[i - 1]; model_.line_col[i] = model_.line_col[i - 1]; }
+    model_.lines[0] = to_string_dec_uint(dt.hour(), 2, '0') + ":" + to_string_dec_uint(dt.minute(), 2, '0') + " " + s;
+    model_.line_col[0] = col;
+    model_.lines_seq++;
+    log_line(u"/TETRA/dmo.txt", u"/TETRA/dmo.old", now_str() + "  " + to_string_dec_uint(model_.freq) + "  " + s);
+}
+
+void TetraDmoView::on_event(const tetra_dmo_status_t::Event& e) {
+    const std::string to = party(e.dst, e.group), from = party(e.src, false);
+    const std::string enc = e.encrypted ? " CIFRADA" : "";
+    switch (e.type) {
+        case 1: add_line((e.group ? "Llamada " + to : "Privada a " + to) + " de " + from + enc, e.encrypted ? 1 : 0); break;
+        case 2: add_line("En curso " + to + (e.src ? " de " + from : std::string("")) + enc, e.encrypted ? 1 : 0); break;
+        case 3: add_line("Habla " + from + " en " + to, e.encrypted ? 1 : 0); break;
+        case 4: add_line("Suelta " + from, 0); break;
+        case 5: add_line("Fin " + to, 0); break;
+        case 7: add_line("Senalizacion cifrada (aire)", 1); break;
+        default: break;
+    }
+}
+
+void TetraDmoView::on_sds(const tetra_dmo_status_t::Sds& e) {
+    std::string t;
+    const unsigned nb = e.nbits > 384U ? 384U : e.nbits;
+    if (e.type == 4U) t = "estado " + to_string_hex(((uint32_t)e.data[0] << 8) | e.data[1], 4);
+    else if (e.type == 3U && nb >= 32U && (e.data[0] == 0x82U || e.data[0] == 0x02U)) {
+        // text: SDS-TL (0x82) from bit 32, simple text (0x02) from bit 16
+        t = "\"";
+        for (unsigned i = e.data[0] == 0x82U ? 4U : 2U; i < nb / 8U; i++) t += (e.data[i] >= 32 && e.data[i] < 127) ? (char)e.data[i] : '.';
+        t += "\"";
+    } else {
+        t = to_string_dec_uint(e.nbits) + " bits ";
+        for (unsigned i = 0; i < (nb + 7U) / 8U && i < 8U; i++) t += to_string_hex(e.data[i], 2);
+    }
+    add_line("SDS " + to_string_dec_uint(e.from) + ">" + to_string_dec_uint(e.to) + " " + t, 2);
+}
+
+void TetraDmoView::on_status(tetra_dmo_status_t& s) {
+    if (m4_ != &s) {
+        m4_ = &s;
+        s.retune_seq = retune_seq_;
+    }
+    if (s.lsp_loaded == 0) {
+        static const uint32_t sizes[3] = {768, 1536, 2048};
+        const int16_t* src = tetra_lsp_flash;
+        for (int t = 0; t < 3; t++) { std::memcpy(s.lsp_cb[t], src, sizes[t] * sizeof(int16_t)); src += sizes[t]; }
+        s.lsp_loaded = 1;
+    }
+    if (!rings_set_) { ev_r_ = s.ev_w; sds_r_ = s.sds_w; rings_set_ = true; }
+    if (s.ev_w - ev_r_ > 8U) ev_r_ = s.ev_w - 8U;
+    while (ev_r_ != s.ev_w) on_event(s.ev[ev_r_++ & 7U]);
+    if (s.sds_w - sds_r_ > 4U) sds_r_ = s.sds_w - 4U;
+    while (sds_r_ != s.sds_w) on_sds(s.sds[sds_r_++ & 3U]);
+
+    model_.tracking = s.tracking != 0;
+    model_.afc_hz = s.afc_hz;
+    model_.power_db10 = s.power_db10;
+    model_.quality = s.quality;
+    model_.crc_good = s.crc_good; model_.crc_bad = s.crc_bad; model_.bursts = s.bursts;
+    if (s.in_call && !model_.in_call) { model_.secs = 0; call_frames_ = 0; model_.last_talker = 0; }
+    model_.in_call = s.in_call != 0;
+    model_.traffic = s.traffic != 0;
+    model_.group = s.group != 0;
+    model_.enc = s.encrypted != 0;
+    model_.comm = s.comm; model_.relay = s.relay;
+    model_.dst = s.dst;
+    model_.talker = s.talker;
+    if (s.talker) model_.last_talker = s.talker;
+    model_.voice = s.playing ? s.audio_level : 0;
+    if (scan_ == Scan::Shot) scan_shot(s);
+    update_cards();
+}
+
+void TetraDmoView::on_frame() {
+    frames_++;
+    if (m4_ && scan_ != Scan::Off) scan_step(*m4_);
+    if (frames_ % 20U == 0U) mem_button();
+    if (model_.in_call && ++call_frames_ % 60U == 0) { model_.secs++; call_.update(); }
+    // a call heard switches the screen on (as the network mode's default)
+    if (model_.in_call && model_.talker) {
+        if (EventDispatcher::is_display_sleep()) EventDispatcher::set_display_sleep(false);
+        portapack::bl_tick_counter = 0;
+    }
+    // frequency, gains and volume kept on the SD card a few seconds after a change
+    if (frames_ % 30U == 0U) {
+        const uint8_t lna = receiver_model.lna(), vga = receiver_model.vga(), amp = receiver_model.rf_amp() ? 1 : 0;
+        const uint8_t vol = receiver_model.normalized_headphone_volume();
+        if (lna != saved_lna_ || vga != saved_vga_ || amp != saved_amp_ || vol != saved_volume_) {
+            saved_lna_ = lna; saved_vga_ = vga; saved_amp_ = amp; saved_volume_ = vol;
+            if (!dirty_frames_) dirty_frames_ = 1;
+        }
+    }
+    if (dirty_frames_ && ++dirty_frames_ > 300U) save();
+}
+
+// ---- memories ----
+
+int TetraDmoView::mem_find(uint32_t hz) const {
+    for (int i = 0; i < n_mem_; i++)
+        if ((mem_[i] > hz ? mem_[i] - hz : hz - mem_[i]) <= 3125U) return i;
+    return -1;
+}
+
+bool TetraDmoView::mem_add(uint32_t hz) {
+    if (mem_find(hz) >= 0) return false;
+    if (n_mem_ >= MAX_MEM) return false;
+    // in frequency order
+    int i = n_mem_++;
+    while (i > 0 && mem_[i - 1] > hz) { mem_[i] = mem_[i - 1]; i--; }
+    mem_[i] = hz;
+    return true;
+}
+
+void TetraDmoView::mem_remove(uint32_t hz) {
+    const int k = mem_find(hz);
+    if (k < 0) return;
+    for (int i = k; i + 1 < n_mem_; i++) mem_[i] = mem_[i + 1];
+    mem_[--n_mem_] = 0;
+}
+
+// MEM+ on a channel not kept, MEM- on one kept
+void TetraDmoView::mem_button() {
+    const bool kept = mem_find(receiver_model.target_frequency()) >= 0;
+    const std::string t = kept ? "MEM-" : "MEM+";
+    if (button_mem.text() != t) button_mem.set_text(t);
+}
+
+// ---- scan ----
+
+bool TetraDmoView::excluded(uint32_t hz) const {
+    const uint32_t now = frames_ / 60U;
+    for (const auto& e : excl_)
+        if (e.hz && e.until > now && (e.hz > hz ? e.hz - hz : hz - e.hz) <= 6250U) return true;
+    return false;
+}
+
+void TetraDmoView::exclude(uint32_t hz, uint32_t secs) {
+    const uint32_t now = frames_ / 60U;
+    int k = 0;
+    for (int i = 0; i < MAX_EXCL; i++) {
+        if (excl_[i].hz == hz || excl_[i].until <= now) { k = i; break; }
+        if (excl_[i].until < excl_[k].until) k = i;   // full: the one that ends first goes
+    }
+    excl_[k] = {hz, now + secs};
+}
+
+void TetraDmoView::scan_tune(uint32_t f) {
+    scan_tuning_ = true;
+    field_frequency.set_value(f);
+    scan_tuning_ = false;
+}
+
+void TetraDmoView::scan_start() {
+    if (!m4_) return;
+    scan_mem_ = scan_src_ == 1;
+    if (scan_mem_) {
+        if (!n_mem_) { add_line("Sin memorias: MEM+ guarda el canal", 1); return; }
+        model_.scanning = true;
+        button_scan.set_text("PARAR");
+        m4_->fft_mode = 0;
+        n_cand_ = 0;
+        for (int i = 0; i < n_mem_ && i < MAX_CAND; i++) cand_[n_cand_++] = {mem_[i], 0.0f};
+        i_cand_ = -1;
+        model_.scan_pct = 0;
+        scan_next();
+        return;
+    }
+    if (scan_hi_ <= scan_lo_) return;
+    scan_ = Scan::Shot;
+    model_.scanning = true;
+    button_scan.set_text("PARAR");
+    n_cand_ = 0;
+    shot_lo_ = scan_lo_ * 1000000U;
+    shot_wait_ = 0;
+    receiver_model.set_baseband_bandwidth(2500000);   // the shot uses +-1 MHz around the tuner's LO
+    m4_->fft_mode = 1;
+    shot_seq_ = m4_->fft_seq;
+    scan_tune(shot_lo_ + 768000U);                    // the LO is 768 kHz below the target frequency
+    model_.scan_text = "espectro " + mhz(shot_lo_) + " MHz";
+    model_.scan_pct = 0;
+}
+
+void TetraDmoView::scan_stop() {
+    if (m4_) m4_->fft_mode = 0;
+    receiver_model.set_baseband_bandwidth(1750000);
+    const bool was_shot = scan_ == Scan::Shot;
+    scan_ = Scan::Off;
+    model_.scanning = false;
+    button_scan.set_text("SCAN");
+    // stopped during a spectrum shot: back to the channel kept on the SD card
+    if (was_shot && saved_freq_) scan_tune(saved_freq_);
+    update_cards();
+}
+
+// a spectrum measured at this shot: the channels (12.5 kHz grid) 8 dB above the shot's median, strongest kept
+void TetraDmoView::scan_shot(const tetra_dmo_status_t& s) {
+    if (s.fft_seq == shot_seq_ || s.fft_retune != retune_seq_) return;
+    shot_seq_ = s.fft_seq;
+    shot_wait_ = 0;
+    // noise: the median of the bins used (+-1 MHz)
+    float v[168];
+    int n = 0;
+    for (int i = 45; i <= 211 && n < 168; i++) v[n++] = s.fft_bins[i];
+    std::nth_element(v, v + n / 2, v + n);
+    const float floor3 = 3.0f * v[n / 2];
+    const uint32_t lo = scan_lo_ * 1000000U, hi = scan_hi_ * 1000000U;
+    float prev_p = 0.0f;
+    uint32_t prev_f = 0;
+    bool rising = false;
+    for (uint32_t f = (shot_lo_ > 1000000U + lo ? shot_lo_ - 1000000U : lo); f <= hi; f += 12500U) {
+        const int32_t off = (int32_t)(f - shot_lo_);
+        if (off > 1000000) break;
+        int p_ok = off > -40000 && off < 40000 ? 0 : 1;   // the tuner's DC offset
+        const int i0 = 128 + (off >= 0 ? (off + 6000) / 12000 : -((-off + 6000) / 12000));
+        if (i0 < 1 || i0 > 254) p_ok = 0;
+        const float p = p_ok ? s.fft_bins[i0 - 1] + s.fft_bins[i0] + s.fft_bins[i0 + 1] : 0.0f;
+        // a local maximum (a carrier shows in the channels next to it too) above the threshold
+        if (rising && p < prev_p && prev_p > floor3 * 6.3f && !excluded(prev_f)) {
+            const float snr = prev_p / floor3;
+            int near = -1;
+            for (int i = 0; i < n_cand_; i++)
+                if ((prev_f > cand_[i].hz ? prev_f - cand_[i].hz : cand_[i].hz - prev_f) < 20000U) near = i;
+            if (near >= 0) { if (snr > cand_[near].snr) cand_[near] = {prev_f, snr}; }
+            else if (n_cand_ < MAX_CAND || snr > cand_[MAX_CAND - 1].snr) {
+                int i = n_cand_ < MAX_CAND ? n_cand_++ : MAX_CAND - 1;
+                while (i > 0 && cand_[i - 1].snr < snr) { cand_[i] = cand_[i - 1]; i--; }
+                cand_[i] = {prev_f, snr};
+            }
+        }
+        rising = p > prev_p;
+        prev_p = p; prev_f = f;
+    }
+    shot_lo_ += 1000000U;
+    model_.scan_pct = (uint8_t)((uint64_t)(shot_lo_ - lo) * 100U / (hi - lo));
+    if (shot_lo_ <= hi) {
+        scan_tune(shot_lo_ + 768000U);
+        model_.scan_text = "espectro " + mhz(shot_lo_) + " MHz";
+        return;
+    }
+    // the band done: listen to the candidates
+    sweeps_++;
+    m4_->fft_mode = 0;
+    receiver_model.set_baseband_bandwidth(1750000);
+    i_cand_ = -1;
+    scan_next();
+}
+
+// the next candidate, or a new sweep
+void TetraDmoView::scan_next() {
+    if (scan_mem_) {
+        if (++i_cand_ >= n_cand_) i_cand_ = 0;
+        model_.scan_pct = (uint8_t)((i_cand_ + 1) * 100 / n_cand_);
+        scan_ = Scan::Dwell;
+        dwell_frames_ = 0;
+        const uint32_t f = cand_[i_cand_].hz;
+        scan_tune(f);
+        model_.scan_text = "memoria " + to_string_dec_uint(i_cand_ + 1) + " de " + to_string_dec_uint(n_cand_) + ": " +
+                           mhz(f) + to_string_dec_uint((f / 100) % 10) + " MHz";
+        return;
+    }
+    if (++i_cand_ >= n_cand_) {
+        n_cand_ = 0;
+        scan_ = Scan::Shot;
+        shot_lo_ = scan_lo_ * 1000000U;
+        receiver_model.set_baseband_bandwidth(2500000);
+        if (m4_) { m4_->fft_mode = 1; shot_seq_ = m4_->fft_seq; }
+        scan_tune(shot_lo_ + 768000U);
+        model_.scan_text = "espectro " + mhz(shot_lo_) + " MHz";
+        model_.scan_pct = 0;
+        return;
+    }
+    scan_ = Scan::Dwell;
+    dwell_frames_ = 0;
+    scan_tune(cand_[i_cand_].hz);
+    model_.scan_text = "escuchando " + mhz(cand_[i_cand_].hz) + to_string_dec_uint((cand_[i_cand_].hz / 100) % 10) +
+                       " MHz (" + to_string_dec_uint(i_cand_ + 1) + " de " + to_string_dec_uint(n_cand_) + ")";
+}
+
+// 60 times a second while scanning
+void TetraDmoView::scan_step(const tetra_dmo_status_t& s) {
+    uint16_t ne = 0;
+    const uint32_t now = frames_ / 60U;
+    for (const auto& e : excl_) if (e.hz && e.until > now) ne++;
+    model_.n_excl = ne;
+    switch (scan_) {
+        case Scan::Shot:
+            // no spectrum in 1 s: ask again
+            if (++shot_wait_ > 60U) {
+                shot_wait_ = 0;
+                m4_->fft_mode = 1;
+                retune_seq_++;
+                m4_->retune_seq = retune_seq_;
+            }
+            break;
+        case Scan::Dwell: {
+            dwell_frames_++;
+            // the status comes five times a second: counts taken once the retune went through
+            if (dwell_frames_ == 15U) { dwell_dmo0_ = s.sync_dmo; dwell_tmo0_ = s.sync_tmo; }
+            if (dwell_frames_ <= 15U) break;
+            const uint32_t hz = cand_[i_cand_].hz;
+            if (s.sync_dmo != dwell_dmo0_) {
+                // direct mode: stay while the call goes on
+                scan_ = Scan::Hold;
+                hold_bursts_ = s.bursts;
+                hold_quiet_ = 0;
+                add_line("DMO en " + mhz(hz) + to_string_dec_uint((hz / 100) % 10) + " MHz", 2);
+                if (!scan_mem_ && mem_add(hz)) { add_line("guardado en memorias (" + to_string_dec_uint(n_mem_) + ")", 2); save(); }
+                break;
+            }
+            if (scan_mem_) {                     // memories: each one in turn, none left out
+                if (s.sync_tmo != dwell_tmo0_ || dwell_frames_ > 15U + 57U) scan_next();
+                break;
+            }
+            if (s.sync_tmo != dwell_tmo0_) { exclude(hz, 1800U); scan_next(); break; }   // a network's carrier
+            if (dwell_frames_ > 15U + 90U) { exclude(hz, 120U); scan_next(); }           // something else
+            break;
+        }
+        case Scan::Hold:
+            // the call over (no call and no burst for 3 s): on with the scan
+            if (s.bursts != hold_bursts_ || s.in_call) { hold_bursts_ = s.bursts; hold_quiet_ = 0; }
+            else if (++hold_quiet_ > 180U) scan_next();
+            break;
+        default:
+            break;
+    }
+}
+
+// ---- DMO transmitter ----
+
+TetraDmoTxView::TetraDmoTxView(NavigationView& nav, uint32_t channel_hz, std::function<void()> on_close)
+    : nav_{nav}, channel_{channel_hz}, on_close_{on_close} {
+    baseband::run_image(portapack::spi_flash::image_tag_t{'P', 'T', 'D', 'T'});
+    add_children({&text_chan, &text_issi, &field_issi, &text_dst, &field_dst, &text_mcc, &field_mcc, &text_mnc,
+                  &field_mnc, &text_txt, &field_text, &text_est, &field_status, &text_gain, &field_gain, &check_amp,
+                  &text_info1, &text_info2, &text_state, &button_text, &button_status});
+    const bool ok = channel_ >= TX_LO && channel_ <= TX_HI;
+    text_chan.set("Canal " + mhz(channel_) + to_string_dec_uint((channel_ / 100) % 10) + " MHz" + (ok ? "" : "  NO PERMITIDO"));
+    field_issi.set_value(issi_);
+    field_dst.set_value(dst_);
+    field_mcc.set_value(mcc_);
+    field_mnc.set_value(mnc_);
+    field_status.set_value(status_val_);
+    field_gain.set_value(gain_);
+    check_amp.set_value(amp_ != 0);
+    field_text.set_text(text_);
+    field_issi.on_change = [this](int32_t v) { issi_ = (uint32_t)v; };
+    field_dst.on_change = [this](int32_t v) { dst_ = (uint32_t)v; };
+    field_mcc.on_change = [this](int32_t v) { mcc_ = (uint32_t)v; };
+    field_mnc.on_change = [this](int32_t v) { mnc_ = (uint32_t)v; };
+    field_status.on_change = [this](int32_t v) { status_val_ = (uint32_t)v; };
+    field_gain.on_change = [this](int32_t v) { gain_ = (uint8_t)v; };
+    check_amp.on_select = [this](Checkbox&, bool v) { amp_ = v ? 1 : 0; };
+    field_text.on_select = [this](TextField&) {
+        edit_ = text_;
+        text_prompt(nav_, edit_, dv::TetraDmoTx::MAX_TEXT, ENTER_KEYBOARD_MODE_ALPHA, [this](std::string& v) {
+            text_ = v;
+            field_text.set_text(text_);
+        });
+    };
+    button_text.on_select = [this](Button&) { send(true); };
+    button_status.on_select = [this](Button&) { send(false); };
+    text_state.set(ok ? "Listo" : "Cambia el canal a 430-440 MHz");
+}
+
+TetraDmoTxView::~TetraDmoTxView() {
+    tx_off();
+    baseband::shutdown();
+    if (on_close_) on_close_();
+}
+
+void TetraDmoTxView::focus() {
+    button_text.focus();
+}
+
+void TetraDmoTxView::tx_off() {
+    if (sending_) transmitter_model.disable();
+    sending_ = false;
+}
+
+void TetraDmoTxView::put_slot(void* ctx, unsigned n, const uint8_t* slot) {
+    auto* self = static_cast<TetraDmoTxView*>(ctx);
+    tetra_dmotx_status_t* s = self->m4_;
+    if (n >= s->capacity) { self->overflow_ = true; return; }
+    s->empty[n] = slot ? 0 : 1;
+    if (slot) std::memcpy(s->slots + 64U * n, slot, 64);
+}
+
+void TetraDmoTxView::send(bool text) {
+    // the amateur band only: checked here, whatever the screen says
+    if (channel_ < TX_LO || channel_ > TX_HI) { text_state.set("TX solo en 430-440 MHz"); return; }
+    if (!m4_) { text_state.set("Transmisor no listo"); return; }
+    if (sending_) return;
+    // legal notice: accepted once each time this view opens, before the first transmission
+    if (!accepted_) {
+        nav_.display_modal("Aviso legal",
+                           "Transmitir solo con licencia\nde radioaficionado e\nindicativo propio, en 430-440\nMHz y a poca potencia.\n\nConsulta la ley de tu pais:\nla responsabilidad es tuya.\n\nContinuar?",
+                           YESNO, [this, text](bool yes) {
+                               if (!yes) { text_state.set("Cancelado"); return; }
+                               accepted_ = true;
+                               send(text);
+                           });
+        return;
+    }
+    if (text && text_.empty()) { text_state.set("Texto vacio"); return; }
+    dv::TetraDmoTx::Params p;
+    p.src = issi_;
+    p.dst = dst_;
+    p.mni = ((mcc_ & 0x3FFU) << 14) | (mnc_ & 0x3FFFU);
+    p.msg_ref = (uint8_t)(frames_ & 0xFF);
+    overflow_ = false;
+    const unsigned n = text ? tx_.send_text(p, text_.c_str(), &TetraDmoTxView::put_slot, this)
+                            : tx_.send_status(p, (uint16_t)status_val_, &TetraDmoTxView::put_slot, this);
+    if (!n || overflow_) { text_state.set("Mensaje demasiado largo"); return; }
+    m4_->n_slots = (uint16_t)n;
+    transmitter_model.set_target_frequency(channel_ - 576000U);   // the M4 puts the signal fs / 4 above the LO (TetraDmoMod::OFFSET_HZ)
+    transmitter_model.set_tx_gain(gain_);
+    transmitter_model.set_rf_amp(amp_ != 0);
+    transmitter_model.enable();
+    sending_ = true;
+    wait_seq_ = m4_->start_seq + 1U;
+    m4_->start_seq = wait_seq_;
+    timeout_ = 60U + n;                     // a slot is 14 ms, a frame of the screen 17 ms
+    text_state.set(std::string(text ? "Enviando texto" : "Enviando estado") + " (" + to_string_dec_uint(n) + " slots)...");
+    log_line(u"/TETRA/dmo.txt", u"/TETRA/dmo.old", now_str() + "  TX " + to_string_dec_uint(channel_) + "  " +
+             to_string_dec_uint(issi_) + " -> " + to_string_dec_uint(dst_) + "  " +
+             (text ? "texto \"" + text_ + "\"" : "estado " + to_string_dec_uint(status_val_)));
+}
+
+void TetraDmoTxView::on_status(tetra_dmotx_status_t& s) {
+    m4_ = &s;
+    if (sending_ && s.done_seq == wait_seq_) {
+        tx_off();
+        text_state.set("Enviado");
+    }
+}
+
+void TetraDmoTxView::on_frame() {
+    frames_++;
+    if (sending_ && timeout_ && --timeout_ == 0) {
+        tx_off();
+        text_state.set("Fin por tiempo (el M4 no respondio)");
+    }
 }
 
 }  // namespace ui::external_app::tetra_dv

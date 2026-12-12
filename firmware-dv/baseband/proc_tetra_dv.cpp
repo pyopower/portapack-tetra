@@ -297,7 +297,12 @@ class TetraDvProcessor : public BasebandProcessor {
     // D-SETUP: the call's group, calling party and encryption; D-TX-GRANTED: who talks now
     static void on_resource(void* ctx, const dv::TetraResource& r) {
         auto* self = static_cast<TetraDvProcessor*>(ctx);
-        if (r.enc_mode != 0U) return;
+        // air interface encryption: the address stays clear; such a call's speech cannot be decoded (not played,
+        // shown as encrypted)
+        if (r.enc_mode != 0U) {
+            if (r.addr_type == 6U && r.usage_marker >= 4U) self->enc_of[r.usage_marker & 63U] = 3U;
+            return;
+        }
         const bool um = r.addr_type == 6U && r.usage_marker >= 4U;
         const uint8_t u = r.usage_marker & 63U;
         // the usage marker's group (or called party): set by a D-SETUP only. The network also addresses the caller
@@ -328,7 +333,7 @@ class TetraDvProcessor : public BasebandProcessor {
                     self->priv_of[u] = 1U;
                     self->priv_a[u] = pc.calling; self->priv_b[u] = pc.called;
                     self->gssi_of[u] = pc.called;
-                    self->enc_of[u] = pc.data;
+                    self->enc_of[u] = pc.data ? 2U : 0U;
                     pc.called = 0;
                 }
         if (setup) {
@@ -357,7 +362,8 @@ class TetraDvProcessor : public BasebandProcessor {
             self->status.alloc_seq++;
         }
         if (r.cmce == dv::CMCE_D_SETUP && um) {
-            self->enc_of[r.usage_marker] = ((r.basic_service & 0x10U) || data) ? 1U : 0U;   // not played
+            // not played: 1 end-to-end encrypted, 2 a data call (3: air interface encrypted, above)
+            self->enc_of[r.usage_marker] = (r.basic_service & 0x10U) ? 1U : data ? 2U : 0U;
             if (r.party) self->party_of[r.usage_marker] = r.party;
         } else if (r.cmce == dv::CMCE_D_TX_GRANTED && r.party) {
             if (um) self->party_of[r.usage_marker] = r.party;
@@ -602,7 +608,8 @@ class TetraDvProcessor : public BasebandProcessor {
             const uint8_t m = status.markers_active[i] & 63U;
             status.active_party[i] = m ? party_of[m] : 0;
             status.active_flags[i] = (uint8_t)((m && enc_of[m]) ? 1U : 0U) | (uint8_t)((m && playing && m == marker) ? 2U : 0U) |
-                                     (uint8_t)((m && priv_of[m]) ? 8U : 0U);
+                                     (uint8_t)((m && priv_of[m]) ? 8U : 0U) |
+                                     (uint8_t)((m && (enc_of[m] == 1U || enc_of[m] == 3U)) ? 16U : 0U);
         }
         // power in 0.1 dB: log2 from the float's exponent and a short mantissa polynomial
         {

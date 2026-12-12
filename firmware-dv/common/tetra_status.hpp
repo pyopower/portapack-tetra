@@ -38,7 +38,8 @@ struct tetra_dv_status_t {
 
     uint32_t call_party;       // who talks in the call being played (D-TX-GRANTED / D-SETUP), 0 = unknown
     uint32_t active_party[8];  // the same for each markers_active entry
-    uint8_t active_flags[8];   // bit 0: end-to-end encrypted or a data call, bit 1: being played, bit 3: private
+    uint8_t active_flags[8];   // bit 0: encrypted or a data call (not played), bit 1: being played, bit 3: private,
+                               // bit 4: encrypted (end-to-end or air interface)
     int16_t power_db10;        // channel power, 0.1 dB (relative: full scale of the I/Q path = 0 dB)
     uint8_t quality;           // 0..100 from the demodulator's phase error
     uint32_t main_hz;          // the cell's main carrier (SYSINFO) seen since the last retune, 0 = not yet

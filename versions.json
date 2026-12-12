@@ -1,5 +1,16 @@
 [
  {
+  "name": "portapack-tetra-v0.2.0",
+  "file": "portapack-tetra-v0.2.0.bin",
+  "date": "2026-12-12",
+  "commit": "83ae734",
+  "stable": true,
+  "notes": "Versión v0.2.0.",
+  "notes_en": "Release v0.2.0.",
+  "size": 1048576,
+  "sha256": "5adcd754d9b568c95511d6307192cd88ea0c490cf1c63a9306edd3bf4b5244bf"
+ },
+ {
   "name": "portapack-tetra-v0.1.0",
   "file": "portapack-tetra-v0.1.0.bin",
   "date": "2026-12-11",

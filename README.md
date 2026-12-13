@@ -33,6 +33,12 @@ top of Mayhem's hardware layer. More detail in [ARCHITECTURE.md](ARCHITECTURE.md
 
 The user interface of the firmware is in Spanish.
 
+## Screen
+
+**Ajustes → Pantalla** turns the main screen to landscape for a stand (wheel on the right or on the left); touch and
+D-pad turn with it, the other screens stay portrait. With **Encender en llamada** the screen comes on for a call and
+also for a cell search or a change to a better cell. The wheel sets the volume from the start.
+
 ## Direct mode (DMO)
 
 **Ajustes → DMO** switches the receiver to direct mode (EN 300 396): terminals talking without the network, directly

@@ -250,7 +250,8 @@ class TetraGroupsView : public View {
 class TetraSettingsView : public View {
    public:
     TetraSettingsView(NavigationView& nav, bool auto_search, uint32_t lo, uint32_t hi, uint8_t* priv_mode, uint8_t* wake,
-                      std::function<void(bool, uint32_t, uint32_t)> on_done, std::function<void()> on_dmo = nullptr);
+                      std::function<void(bool, uint32_t, uint32_t)> on_done, std::function<void()> on_dmo = nullptr,
+                      uint8_t* orient = nullptr);
     void focus() override;
     std::string title() const override { return "Ajustes TETRA"; };
 
@@ -293,6 +294,10 @@ class TetraSettingsView : public View {
     Text text_wake{{UI_POS_X(0), 224, 20 * 8, 16}, "Encender en llamada:"};
     OptionsField field_wake{{UI_POS_X(21), 224}, 2, {{"no", 0}, {"si", 1}}};
     Text text_info{{UI_POS_X(0), 246, screen_width, 16}, "Nombres: /TETRA/grupos.txt"};
+    // main screen turned for a stand: shown instead of the names hint when the caller passes it
+    Text text_orient{{UI_POS_X(0), 246, 9 * 8, 16}, "Pantalla:"};
+    OptionsField field_orient{{UI_POS_X(9), 246}, 21,
+                              {{"vertical", 0}, {"horiz. rueda derecha", 1}, {"horiz. rueda izquierda", 2}}};
     bool setting_plan_{false};
     std::function<void()> on_dmo_;
     Button button_dmo{{2, 266, 62, 32}, "DMO"};   // to the direct mode receiver
@@ -348,6 +353,11 @@ class TetraDvView : public View {
     bool filter_on_{true};                    // off: every group heard, the marked ones kept for later
     uint8_t priv_mode_{1};                    // private calls: 0 no, 1 of members of the chosen groups, 2 all
     uint8_t wake_call_{1};
+    // main screen: 0 portrait, 1 landscape (wheel on the right), 2 landscape (wheel on the left); the other screens
+    // stay portrait: the main one goes back to portrait before opening them and turns again on coming back
+    uint8_t orient_{0};
+    bool land_{false};
+    void set_orientation(bool on);
     uint8_t map_zoom_{12};                    // the map's OSM zoom, as left
     int32_t map_filter_{0};                   // the map shows: 0 all, 1 the marked groups, else that group
     uint32_t map_age_{3600};                  // the map's maximum age (s), 0 all                    // a call played switches the screen on (off again after the set time)
@@ -379,7 +389,8 @@ class TetraDvView : public View {
          {"rx_amp"sv, &saved_amp_},
          {"volume"sv, &saved_volume_},
          {"screen_off"sv, &saved_screen_},
-         {"brightness"sv, &saved_bright_}}};
+         {"brightness"sv, &saved_bright_},
+         {"pantalla"sv, &orient_}}};
 
     tetra_dv_status_t* m4_status_{nullptr};   // the M4's struct (to write the filter and the retune counter)
     uint32_t seen_[LIST_GROUPS]{};            // groups seen, most recent first

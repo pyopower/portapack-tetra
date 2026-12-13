@@ -116,6 +116,13 @@ class TetraDvProcessor : public BasebandProcessor {
             }
             sysinfo_at_retune = mac.sysinfo_count();
             nwrk_at_retune = mac.nwrk_count();
+            retune_guard = 24000U;   // 0.5 s at 48 kHz
+        }
+        // the old frequency's samples and signalling still in the pipeline: its SYSINFO would send the M0 back there
+        if (retune_guard) {
+            retune_guard = retune_guard > ch.count ? retune_guard - (uint32_t)ch.count : 0U;
+            sysinfo_at_retune = mac.sysinfo_count();
+            nwrk_at_retune = mac.nwrk_count();
         }
         if (status.fft_mode) {          // cell search: the spectrum only
             spectrum(buffer);
@@ -197,7 +204,7 @@ class TetraDvProcessor : public BasebandProcessor {
     uint32_t pend_w = 0;
     uint32_t retune_seen = 0;
     uint32_t last_t0 = 0, last_dur = 0;
-    uint32_t sysinfo_at_retune = 0, nwrk_at_retune = 0;
+    uint32_t sysinfo_at_retune = 0, nwrk_at_retune = 0, retune_guard = 0;
     float power_avg = 0.0f;
 
     // the groups chosen on the M0 (none = any clear call)

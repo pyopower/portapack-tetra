@@ -8,6 +8,9 @@
 #include "baseband_api.hpp"
 #include "audio.hpp"
 #include "portapack.hpp"
+#include "event_m0.hpp"
+
+extern ui::SystemView* system_view_ptr;
 #include "string_format.hpp"
 #include "file.hpp"
 #include "rtc_time.hpp"
@@ -641,11 +644,18 @@ void TetraGroupsView::finish(bool all) {
 
 TetraSettingsView::TetraSettingsView(NavigationView& nav, bool auto_search, uint32_t lo, uint32_t hi,
                                      uint8_t* priv_mode, uint8_t* wake, std::function<void(bool, uint32_t, uint32_t)> on_done,
-                                     std::function<void()> on_dmo)
+                                     std::function<void()> on_dmo, uint8_t* orient)
     : nav_{nav}, on_done_{on_done}, on_dmo_{on_dmo} {
     add_children({&text_amp, &text_lna, &text_vga, &text_band, &text_to, &text_mhz, &field_rf_amp, &field_lna,
                   &field_vga, &check_auto, &field_plan, &field_lo, &field_hi, &text_screen, &field_screen,
-                  &text_bright, &text_priv, &field_priv, &text_wake, &field_wake, &text_info, &button_ok});
+                  &text_bright, &text_priv, &field_priv, &text_wake, &field_wake, &button_ok});
+    if (orient) {
+        add_children({&text_orient, &field_orient});
+        field_orient.set_by_value(*orient);
+        field_orient.on_change = [orient](size_t, OptionsField::value_t v) { *orient = (uint8_t)v; };
+    } else {
+        add_child(&text_info);
+    }
     field_wake.set_by_value(*wake ? 1 : 0);
     field_wake.on_change = [wake](size_t, OptionsField::value_t v) { *wake = (uint8_t)v; };
     field_priv.set_by_value(*priv_mode);
@@ -771,6 +781,7 @@ TetraDvView::TetraDvView(NavigationView& nav)
     load_names();
     load_positions();
 
+    field_frequency.on_edit_shown = [this]() { set_orientation(false); };   // the keypad is portrait
     // any frequency change (search, keypad, USB shell): the M4 starts over
     field_frequency.updated = [this](rf::Frequency) {
         retune_seq_++;
@@ -780,6 +791,7 @@ TetraDvView::TetraDvView(NavigationView& nav)
     if (saved_freq_) field_frequency.set_value(saved_freq_);
 
     button_groups.on_select = [this](Button&) {
+        set_orientation(false);
         nav_.push<TetraGroupsView>(seen_, LIST_GROUPS, chosen_, names_, n_names_, filter_on_, [this](const uint32_t* g, bool filter) {
             for (int i = 0; i < MAX_GROUPS; i++) chosen_[i] = g[i];
             filter_on_ = filter;
@@ -790,10 +802,12 @@ TetraDvView::TetraDvView(NavigationView& nav)
     };
     button_search.on_select = [this](Button&) { start_search(); };
     button_info.on_select = [this](Button&) {
+        set_orientation(false);
         info_view_ = nav_.push<TetraInfoView>(info_, &map_zoom_, &map_filter_, &map_age_);
         nav_.set_on_pop([this]() { info_view_ = nullptr; });
     };
     button_settings.on_select = [this](Button&) {
+        set_orientation(false);
         nav_.push<TetraSettingsView>(auto_search_, search_lo_, search_hi_, &priv_mode_, &wake_call_, [this](bool a, uint32_t l, uint32_t h) {
             auto_search_ = a; search_lo_ = l; search_hi_ = h;
             save();
@@ -802,9 +816,13 @@ TetraDvView::TetraDvView(NavigationView& nav)
             save();
             auto& nav = nav_;
             nav.replace<TetraDmoView>();
-        });
+        }, &orient_);
     };
 
+    // filter and sampling rate always the receiver's own: Mayhem's app settings (rx_tetra_dv.ini) keep the ones in use
+    // when the view closes, the search's 2.5 MHz filter included (closed during a search to go to the direct mode)
+    receiver_model.set_sampling_rate(3072000);
+    receiver_model.set_baseband_bandwidth(1750000);
     // gains and volume as they were left
     if (saved_lna_ != 0xFF) receiver_model.set_lna(saved_lna_);
     if (saved_vga_ != 0xFF) receiver_model.set_vga(saved_vga_);
@@ -827,13 +845,55 @@ TetraDvView::TetraDvView(NavigationView& nav)
 }
 
 TetraDvView::~TetraDvView() {
+    set_orientation(false);
+    receiver_model.set_baseband_bandwidth(1750000);   // not the search's filter into rx_tetra_dv.ini
     audio::output::stop();
     receiver_model.disable();
     baseband::shutdown();
 }
 
 void TetraDvView::focus() {
-    button_groups.focus();
+    set_orientation(true);
+    // from the start, as when the screen comes back on: the wheel sets the volume
+    field_volume.focus();
+}
+
+// the main screen turned (orient_) or back to portrait; the touch points and the D-pad turn with it (ui_landscape_input)
+void TetraDvView::set_orientation(bool on) {
+    on = on && orient_ != 0U;
+    if (!on && !land_) return;
+    if (on) {
+        if (!land_ || ui_landscape_input != orient_) {
+            if (!portapack::display.set_landscape(true, orient_ == 2U)) return;   // a panel already wide
+            ui_landscape_input = orient_;
+            system_view_ptr->set_app_fullscreen(true);
+            land_ = true;
+        }
+        nav_.set_parent_rect({0, 0, 320, 240});
+        set_parent_rect({0, 0, 320, 240});
+        field_volume.set_parent_rect({320 - 2 * 8, 0, 2 * 8, 16});
+        top_.set_parent_rect({104, 0, 196, 16});
+        // the cards keep their width on the left, without the history; the buttons in a column on the right
+        history_.hidden(true);
+        button_groups.set_parent_rect({242, 18, 76, 50});
+        button_search.set_parent_rect({242, 72, 76, 50});
+        button_info.set_parent_rect({242, 126, 76, 50});
+        button_settings.set_parent_rect({242, 180, 76, 50});
+    } else {
+        ui_landscape_input = 0;
+        portapack::display.set_landscape(false);
+        land_ = false;
+        system_view_ptr->set_app_fullscreen(false);
+        field_volume.set_parent_rect({240 - 2 * 8, 0, 2 * 8, 16});
+        top_.set_parent_rect({104, 0, 104, 16});
+        history_.hidden(false);
+        button_groups.set_parent_rect({2, 266, 57, 36});
+        button_search.set_parent_rect({61, 266, 57, 36});
+        button_info.set_parent_rect({120, 266, 58, 36});
+        button_settings.set_parent_rect({180, 266, 58, 36});
+    }
+    portapack::display.fill_rectangle(portapack::display.screen_rect(), Color::black());
+    system_view_ptr->set_dirty();
 }
 
 void TetraDvView::save() {
@@ -1323,8 +1383,9 @@ void TetraDvView::on_frame() {
     if (++frames_since_save_ > 600U && (seen_dirty_ || members_dirty_ || ids_dirty_)) save();
     if (priv_sent_ != priv_mode_) { priv_sent_ = priv_mode_; if (s) s->priv_mode = priv_mode_; save(); }
     if (wake_saved_ != wake_call_) { if (wake_saved_ != 0xFF) save(); wake_saved_ = wake_call_; }
-    // a call being played: the screen on (when chosen) and its off timer held until the call ends
-    if (model_.playing && wake_call_) {
+    // a call being played, or a cell search / a change to a better cell (not the short measurements of the
+    // neighbours): the screen on (when chosen) and its off timer held until it ends
+    if (wake_call_ && (model_.playing || (model_.searching && search_ != Search::Neigh))) {
         if (EventDispatcher::is_display_sleep()) EventDispatcher::set_display_sleep(false);
         portapack::bl_tick_counter = 0;
     }
@@ -1838,6 +1899,8 @@ TetraDmoView::TetraDmoView(NavigationView& nav)
     };
     field_frequency.set_step(6250);
     if (saved_freq_) field_frequency.set_value(saved_freq_);
+    receiver_model.set_sampling_rate(3072000);        // not the ones kept in rx_tetra_dmo.ini (the scan's 2.5 MHz filter)
+    receiver_model.set_baseband_bandwidth(1750000);
     if (saved_lna_ != 0xFF) receiver_model.set_lna(saved_lna_);
     if (saved_vga_ != 0xFF) receiver_model.set_vga(saved_vga_);
     if (saved_amp_ != 0xFF) receiver_model.set_rf_amp(saved_amp_ != 0);

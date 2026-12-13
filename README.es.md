@@ -31,6 +31,13 @@ Demodulador π/4-DQPSK propio → ráfagas, BSCH, AACH y señalización MAC → 
 (idéntico a ETSI) → ACELP de mbelib-neo → altavoz. Todo corre en el HackRF (M4 para la banda base, M0 para la
 interfaz), sobre la capa de hardware de Mayhem. Más detalle en [ARQUITECTURA.md](ARQUITECTURA.md).
 
+## Pantalla
+
+En **Ajustes → Pantalla** la pantalla principal se pone en horizontal para usar el aparato en un soporte (rueda a la
+derecha o a la izquierda); el táctil y la cruceta giran con ella y el resto de pantallas siguen en vertical. Con
+**Encender en llamada** la pantalla se enciende con una llamada y también al buscar célula o cambiar a otra mejor.
+La rueda ajusta el volumen desde el arranque.
+
 ## Modo directo (DMO)
 
 En **Ajustes → DMO** el receptor pasa al modo directo (EN 300 396): terminales que se hablan sin pasar por la red,

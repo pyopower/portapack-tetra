@@ -1,0 +1,65 @@
+--- a/firmware/application/event_m0.cpp
++++ b/firmware/application/event_m0.cpp
+@@ -38,6 +38,22 @@
+ #include "ch.h"
+ 
+ #include "gpio.hpp"
++
++// landscape input: an app that turns the panel (ILI9341::set_landscape) sets it so the touch points and the D-pad
++// turn with the picture: 0 off, 1 landscape, 2 landscape flipped (the same mappings as the spectrum analyser's)
++volatile uint8_t ui_landscape_input = 0;
++
++static ui::KeyEvent landscape_key(const ui::KeyEvent k) {
++    if (!ui_landscape_input) return k;
++    const bool flip = ui_landscape_input == 2;
++    switch (k) {
++        case ui::KeyEvent::Up: return flip ? ui::KeyEvent::Right : ui::KeyEvent::Left;
++        case ui::KeyEvent::Right: return flip ? ui::KeyEvent::Down : ui::KeyEvent::Up;
++        case ui::KeyEvent::Down: return flip ? ui::KeyEvent::Left : ui::KeyEvent::Right;
++        case ui::KeyEvent::Left: return flip ? ui::KeyEvent::Up : ui::KeyEvent::Down;
++        default: return k;
++    }
++}
+ using namespace gpio_control;
+ 
+ #include "irq_rtc.hpp"
+@@ -531,6 +547,10 @@
+ }
+ 
+ void EventDispatcher::on_touch_event(ui::TouchEvent event) {
++    if (ui_landscape_input) {
++        const ui::Point p = event.point;
++        event.point = ui_landscape_input == 2 ? ui::Point{319 - p.y(), p.x()} : ui::Point{p.y(), 239 - p.x()};
++    }
+     /* TODO: Capture widget receiving the Start event, send Move and
+      * End events to the same widget.
+      */
+@@ -635,7 +655,7 @@
+     for (size_t i = 0; i < switches_state.size(); i++) {
+         // TODO: Ignore multiple keys at the same time?
+         if (switches_state[i]) {
+-            const auto event = static_cast<ui::KeyEvent>(i);
++            const auto event = landscape_key(static_cast<ui::KeyEvent>(i));
+             if (!event_bubble_key(event)) {
+                 if (switches_state[(size_t)ui::KeyEvent::Dfu]) {
+                     static_cast<ui::SystemView*>(top_widget)->toggle_overlay();
+@@ -747,7 +767,7 @@
+     for (size_t i = 0; i < switches_state.size(); i++) {
+         // TODO: Ignore multiple keys at the same time?
+         if (switches_state[i]) {
+-            const auto event = static_cast<ui::KeyEvent>(i);
++            const auto event = landscape_key(static_cast<ui::KeyEvent>(i));
+             if (!event_bubble_key(event)) {
+                 if (switches_state[(size_t)ui::KeyEvent::Dfu]) {
+                     static_cast<ui::SystemView*>(top_widget)->toggle_overlay();
+--- a/firmware/application/event_m0.hpp
++++ b/firmware/application/event_m0.hpp
+@@ -47,6 +47,8 @@
+ constexpr auto EVT_MASK_LOCAL = EVENT_MASK(7);
+ constexpr auto EVT_MASK_USB = EVENT_MASK(8);
+ 
++extern volatile uint8_t ui_landscape_input;   // 0 portrait, 1 landscape, 2 landscape flipped (input turned with it)
++
+ class EventDispatcher {
+    public:
+     EventDispatcher(

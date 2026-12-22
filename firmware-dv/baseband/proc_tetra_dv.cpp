@@ -264,6 +264,8 @@ class TetraDvProcessor : public BasebandProcessor {
 
     tetra_acelp_state acelp{};
     uint32_t bad_run = 0;                            // consecutive bad speech frames (voice thread)
+    uint32_t last_voice_burst = 0;                   // when the last speech timeslot came (burst count)
+    bool good_seen = false, in_speech = false;       // a good frame since the decoder started afresh; a bad run in speech
     uint8_t playing = 0, marker = 0, call_tn = 0;
     uint32_t last_call_burst = 0;
     uint8_t markers[8] = {};
@@ -442,6 +444,7 @@ class TetraDvProcessor : public BasebandProcessor {
         j.stolen = traffic.stolen();
         j.tn = traffic.traffic_tn(); j.fn = traffic.traffic_fn(); j.mn = traffic.traffic_mn();
         j.nsig = air_of[m & 63U];                    // its speech is to be decrypted
+        j.slot = traffic.bursts();
         j.reset = reset;
         job_w.store(w + 1U, std::memory_order_release);
         chBSemSignal(&job_sem);
@@ -468,11 +471,16 @@ class TetraDvProcessor : public BasebandProcessor {
             status.key_state = !cell_key() ? 0U : mac.key_wrong() ? 2U : 1U;
             return;
         }
-        if (j.reset) {
+        if (j.reset) ring_reset_request = true;
+        // a new call, or 250 ms (about 18 bursts) without speech (someone else talks, or the same again): the decoder
+        // afresh, and nothing plays before its first good frame. Concealing a bad one from the decoder's last state
+        // replayed the end of the over before, an echo after the pause (as M17Forge, core/tetra/tetra_rx.c speak)
+        if (j.reset || j.slot - last_voice_burst > 18U) {
             bad_run = 0;
+            good_seen = false;
             tetra_acelp_reset(&acelp);
-            ring_reset_request = true;
         }
+        last_voice_burst = j.slot;
         uint8_t frames[274], bfi[2];
         dv::tetra_speech_decode(j.bits, j.stolen, frames, bfi);
         // air interface encryption: the speech frames' bits with the timeslot's key stream (as M17Forge's
@@ -494,8 +502,19 @@ class TetraDvProcessor : public BasebandProcessor {
         tetra_dv_dbg[6] += bfi[1] + (j.stolen ? 0 : bfi[0]);
         tetra_dv_dbg[8] += 2 - bfi[0] - bfi[1];
 #if TETRA_DV_STAGE >= 3
+        // One bad frame is carried over at half the level and the rest are silent: the network sends runs of them
+        // where nobody's speech reaches it (start of an over, the talker's uplink lost), and two carried over are heard
+        // as a stutter at the end of an over. But a run that begins in speech, not stolen (an over ends with its
+        // signalling), fades out instead: its first two frames whole (the decoder's own fading), then half and a
+        // quarter, then silence; silencing them was a blink in a call at a good level (as M17Forge)
+        {
+            const bool alone = !j.stolen && !bad_run && good_seen;   // the timeslot before had speech
+            if (!bad_run) in_speech = alone;
+        }
+        const bool alone = in_speech && !j.stolen;
         for (int f = 0; f < 2; f++) {
             int16_t pcm[240];
+            if (bfi[f] && !good_seen) continue;              // before the first good frame: nothing
             if (status.lsp_loaded != 1U) {
                 std::memset(pcm, 0, sizeof(pcm));             // no codebooks yet: silence
             } else if (!bfi[f]) {
@@ -503,15 +522,13 @@ class TetraDvProcessor : public BasebandProcessor {
                 tetra_acelp_unpack(frames + 137 * f, &fp);
                 tetra_acelp_decode(&acelp, &fp, pcm);
                 bad_run = 0;
+                good_seen = true;
             } else {
-                // concealment (ETSI: the last good frame, decaying) for one or two bad frames; longer runs are
-                // not speech that was lost on the air but frames the network sends without speech (start of an
-                // over, the talker's uplink lost): silence, the decoder state still updated
-                // only one frame is concealed, at half level: repeating two (60 ms) is heard as a stutter at the end
-                // of an over
-                tetra_acelp_decode(&acelp, nullptr, pcm);
-                if (++bad_run > 1U) std::memset(pcm, 0, sizeof(pcm));
-                else for (int k = 0; k < 240; k++) pcm[k] = (int16_t)(pcm[k] / 2);
+                tetra_acelp_decode(&acelp, nullptr, pcm);    // concealment (ETSI: the last good frame, decaying)
+                if (bad_run < 255U) bad_run++;
+                // the level as a shift: whole, half, a quarter; 16 silence
+                const unsigned sh = alone ? (bad_run <= 2U ? 0U : bad_run <= 4U ? bad_run - 2U : 16U) : (bad_run == 1U ? 1U : 16U);
+                for (int k = 0; sh && k < 240; k++) pcm[k] = (int16_t)(sh >= 16U ? 0 : pcm[k] >> sh);
             }
             for (int k = 0; k < 240; k++) {
                 // the ACELP output peaks around -24 dBFS: x2 (+6 dB; x4 saturated on the device), saturated

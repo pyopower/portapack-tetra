@@ -1480,7 +1480,11 @@ void TetraDvView::on_frame() {
                 {
                     const uint32_t f = receiver_model.target_frequency(), mh = s->main_hz;
                     const uint32_t d = mh > f ? mh - f : f - mh;
-                    if (mh && d > 3000U && mh != redirect_failed_ && mh != redirect_to_) {
+                    // not in a call nor in its pauses between turns (10 s); a main carrier that didn't answer, again a
+                    // minute later (it used to be given up for good: a night deaf on a secondary carrier)
+                    quiet_frames_ = model_.playing ? 0U : quiet_frames_ + 1U;
+                    if (redirect_failed_ && ++redirect_wait_ > 60U * 60U) redirect_failed_ = 0;
+                    if (mh && d > 3000U && mh != redirect_failed_ && mh != redirect_to_ && quiet_frames_ > 10U * 60U) {
                         redirect_to_ = mh;
                         tune(mh);
                         break;
@@ -1499,7 +1503,7 @@ void TetraDvView::on_frame() {
                 used_noted_f_ = 0;   // back to a cell later: one more use
                 if (auto_search_ && ++frames_no_cell_ > 6U * 60U) {
                     frames_no_cell_ = 0;
-                    if (redirect_to_) { redirect_failed_ = redirect_to_; redirect_to_ = 0; }   // the main carrier did not answer
+                    if (redirect_to_) { redirect_failed_ = redirect_to_; redirect_to_ = 0; redirect_wait_ = 0; }   // the main carrier did not answer
                     // signal lost: the known neighbours first, then the whole band
                     if (!sweep_after_verify_) {
                         search_known(true);

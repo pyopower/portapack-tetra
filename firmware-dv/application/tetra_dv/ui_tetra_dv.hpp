@@ -429,7 +429,8 @@ class TetraDvView : public View {
     Cand cand_[8]{};
     int n_cand_{0}, i_cand_{0};
     uint32_t verify_frames_{0}, bsch_base_{0};
-    uint32_t redirect_to_{0}, redirect_failed_{0};   // jump to the cell's main carrier (SYSINFO), once
+    uint32_t redirect_to_{0}, redirect_failed_{0};   // jump to the cell's main carrier (SYSINFO); one that didn't answer
+    uint32_t redirect_wait_{0}, quiet_frames_{0};     // ... tried again a minute later; frames since a call last played
     // neighbour cells of the serving cell (D-NWRK-BROADCAST, merged: the network rotates them)
     struct Nb { uint32_t hz; uint16_t la; float p; uint8_t id; };
     static constexpr int MAX_NB = 16;

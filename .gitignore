@@ -13,6 +13,7 @@ tetra-host/tetra_iq
 tetra-host/tetra_voice_host
 tetra-host/speech_cmp
 tetra-host/tetra_sig_host
+tetra-host/tea_host
 
 # Tablas del ACELP (datos de ETSI): las genera firmware-dv/setup.sh desde mbelib-neo
 firmware-dv/sdcard/TETRA/acelp_lsp.bin

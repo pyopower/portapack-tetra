@@ -138,6 +138,10 @@ struct TetraInfo {
     int32_t afc_hz{0};
     uint32_t res_enc{0}, res_clear{0}, sig_good{0}, sig_bad{0}, priv_seen{0}, sds_count{0}, lip_count{0};
     uint8_t syscode{0}, opt_flag{0};
+    // air interface encryption with the user's keys: keys loaded, this cell's state (0 none, 1 decrypting, 2 wrong)
+    uint8_t n_keys{0}, key_state{0};
+    int32_t cal_ppb{0};   // the clock correction (Mayhem's, set from the cell's carrier)
+    uint32_t decrypted{0}, dec_slots{0};
     // channel map: this carrier's 4 timeslots (live, from the AACH) and the calls allocated on other carriers
     uint32_t map_hz{0};
     uint8_t slot_state[4]{0xFF, 0xFF, 0xFF, 0xFF}, slot_priv[4]{};
@@ -251,7 +255,7 @@ class TetraSettingsView : public View {
    public:
     TetraSettingsView(NavigationView& nav, bool auto_search, uint32_t lo, uint32_t hi, uint8_t* priv_mode, uint8_t* wake,
                       std::function<void(bool, uint32_t, uint32_t)> on_done, std::function<void()> on_dmo = nullptr,
-                      uint8_t* orient = nullptr);
+                      uint8_t* orient = nullptr, std::function<void()> on_keys = nullptr);
     void focus() override;
     std::string title() const override { return "Ajustes TETRA"; };
 
@@ -272,9 +276,15 @@ class TetraSettingsView : public View {
                              {"390-395 Emergencias", 390395},
                              {"395-400 Civil", 395400},
                              {"390-400 Emerg.+Civil", 390400},
+                             {"380-385 Emergencias", 380385},
+                             {"385-390 Emergencias", 385390},
+                             {"380-390 Emergencias", 380390},
+                             {"410-420", 410420},
                              {"420-430 (410-430)", 420430},
+                             {"450-460", 450460},
                              {"460-470 (450-470)", 460470},
                              {"915-921 (870-921)", 915921},
+                             {"870-876 terminales", 870876},
                              {"851-866 America (800)", 851866},
                              {"370-380 (350-380)", 370380}}};
     NumberField field_lo{{UI_POS_X(2), 128}, 3, {100, 999}, 1, ' '};
@@ -299,9 +309,66 @@ class TetraSettingsView : public View {
     OptionsField field_orient{{UI_POS_X(9), 246}, 21,
                               {{"vertical", 0}, {"horiz. rueda derecha", 1}, {"horiz. rueda izquierda", 2}}};
     bool setting_plan_{false};
-    std::function<void()> on_dmo_;
+    std::function<void()> on_dmo_, on_keys_;
     Button button_dmo{{2, 266, 62, 32}, "DMO"};   // to the direct mode receiver
     Button button_ok{{68, 266, 104, 32}, "Aceptar"};
+    Button button_keys{{176, 266, 62, 32}, "CLAVES"};   // the user's TEA keys
+};
+
+// The user's cipher keys (TEA), one per network: a list to pick one or add one, kept in /TETRA/claves.txt.
+// changed() after each save: the main view sends them to the M4 again
+class TetraKeysView : public View {
+   public:
+    TetraKeysView(NavigationView& nav, tetra_dv_status_t::Key* keys, uint8_t* n, std::function<void()> changed);
+    void focus() override;
+    void on_show() override { refresh(); }
+    std::string title() const override { return "Claves TEA"; };
+
+   private:
+    void refresh();
+    void edit(int i);   // i == *n_: a new one
+    NavigationView& nav_;
+    tetra_dv_status_t::Key* keys_;
+    uint8_t* n_;
+    std::function<void()> changed_;
+    Text text_head{{UI_POS_X(0), 2, screen_width, 16}, "Red (MCC/MNC), cifrado y clave"};
+    Button row0_{{2, 22, 236, 26}, ""}, row1_{{2, 50, 236, 26}, ""}, row2_{{2, 78, 236, 26}, ""}, row3_{{2, 106, 236, 26}, ""};
+    Button row4_{{2, 134, 236, 26}, ""}, row5_{{2, 162, 236, 26}, ""}, row6_{{2, 190, 236, 26}, ""}, row7_{{2, 218, 236, 26}, ""};
+    Button* rows_[tetra_dv_status_t::KEYS]{&row0_, &row1_, &row2_, &row3_, &row4_, &row5_, &row6_, &row7_};
+    Text text_none{{UI_POS_X(0), 40, screen_width, 16}, "Ninguna"};
+    Button button_new{{2, 266, 116, 32}, "NUEVA"};
+    Button button_back{{122, 266, 116, 32}, "Volver"};
+};
+
+// One key: the network's MCC and MNC, the cipher and the 80-bit key (20 hex digits, typed with the keyboard)
+class TetraKeyEditView : public View {
+   public:
+    TetraKeyEditView(NavigationView& nav, tetra_dv_status_t::Key* keys, uint8_t* n, int i, std::function<void()> changed);
+    void focus() override;
+    std::string title() const override { return "Clave TEA"; };
+
+   private:
+    void save();
+    NavigationView& nav_;
+    tetra_dv_status_t::Key* keys_;
+    uint8_t* n_;
+    int i_;
+    std::function<void()> changed_;
+    std::string hex_, edit_;
+    Text text_mcc{{UI_POS_X(0), 10, 5 * 8, 16}, "MCC:"};
+    NumberField field_mcc{{UI_POS_X(5), 10}, 4, {0, 1023}, 1, ' '};
+    Text text_mnc{{UI_POS_X(11), 10, 5 * 8, 16}, "MNC:"};
+    NumberField field_mnc{{UI_POS_X(16), 10}, 5, {0, 16383}, 1, ' '};
+    Text text_alg{{UI_POS_X(0), 40, 9 * 8, 16}, "Cifrado:"};
+    OptionsField field_alg{{UI_POS_X(9), 40}, 4, {{"TEA1", 1}, {"TEA2", 2}, {"TEA3", 3}}};
+    Text text_key{{UI_POS_X(0), 70, screen_width, 16}, "Clave (20 cifras hex, toca):"};
+    TextField field_key{{UI_POS_X(0), 90, screen_width, 16}, ""};
+    Text text_state{{UI_POS_X(0), 120, screen_width, 16}, ""};
+    Text text_note1{{UI_POS_X(0), 160, screen_width, 16}, "Solo claves que tengas tu."};
+    Text text_note2{{UI_POS_X(0), 180, screen_width, 16}, "Se guardan en /TETRA/claves.txt"};
+    Button button_save{{2, 266, 76, 32}, "Guardar"};
+    Button button_del{{82, 266, 76, 32}, "Borrar"};
+    Button button_cancel{{162, 266, 76, 32}, "Cancelar"};
 };
 
 class TetraDvView : public View {
@@ -319,6 +386,19 @@ class TetraDvView : public View {
     void on_frame();
     void load_lsp(tetra_dv_status_t& s);
     void load_names();
+    // /TETRA/claves.txt: "MCC MNC TEA1|TEA2|TEA3 key (20 hex digits)" per line, sent to the M4
+    void load_keys();
+    // the HackRF's clock corrected from the cell's announced main carrier (its AFC there), now and then without a call
+    void calibrate(const tetra_dv_status_t* s, uint32_t f);
+    int64_t cal_sum_{0};
+    uint32_t cal_n_{0}, cal_wait_{0}, cal_steps_{0};
+    int32_t cal_last_err_{0}, cal_start_ppb_{0};
+    int8_t cal_sign_{1};
+    bool cal_off_{false};
+    void send_keys(tetra_dv_status_t* s);
+    tetra_dv_status_t::Key keys_[tetra_dv_status_t::KEYS]{};
+    uint8_t n_keys_{0};
+    uint32_t keys_seq_{0};
     static int load_name_file(const std::filesystem::path& path, GroupName* out, int max);
     static constexpr int MAX_CELL_NAMES = 24;
     GroupName cell_names_[MAX_CELL_NAMES]{};   // "LA=name"
@@ -438,6 +518,8 @@ class TetraDvView : public View {
     int n_nb_{0}, i_nb_{0};
     uint32_t nb_seq_seen_{0}, nb_cell_hz_{0};
     uint32_t weak_frames_{0}, since_nscan_{0}, serving_f_{0};
+    // a cell whose bursts still come but whose signalling fails (CRC): seconds in a row, counters at the last second
+    uint32_t fail_frames_{0}, fail_secs_{0}, sig_good_at_{0}, sig_bad_at_{0};
     float serving_p_{0};
     bool sweep_after_verify_{false};
     // trunking: following a group call on another carrier of the cell

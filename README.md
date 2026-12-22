@@ -14,7 +14,9 @@ This project is for **research and learning** about the TETRA standard.
 - Listening to communications not addressed to you, or disclosing or making use of their content, **may be a crime**
   depending on your country (in Spain, for example, secrecy of communications and article 197 of the Criminal Code).
   Check the law of your country before using it: **you alone are responsible for how you use it**.
-- **It does not decrypt**: encrypted calls (TEA or end-to-end) are flagged on the screen and not played.
+- **Encryption**: it decrypts air interface encryption (TEA1, TEA2, TEA3) only **with a key you have** and put in
+  yourself (Settings → Keys). It never searches for, recovers or guesses a key. Without a key, or with end-to-end
+  encryption, encrypted calls are flagged on the screen and not played.
 - **Transmitting**: only short data (SDS) in direct mode and **only between 430 and 440 MHz** (amateur band; the
   firmware refuses outside it). **Only for licensed amateur radio operators with their own callsign**, and only as
   far as the law of your country allows: **check it before transmitting**. The firmware asks you to accept this notice
@@ -32,6 +34,30 @@ ETSI) → mbelib-neo ACELP → speaker. Everything runs on the HackRF (M4 for ba
 top of Mayhem's hardware layer. More detail in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 The user interface of the firmware is in Spanish.
+
+## Cell search
+
+**Settings → Search band** offers the TETRA downlink bands: 380-390 and 390-400 (emergency and civil), 410-430,
+450-470, 915-921 (870-876 to hear terminals), 851-866 (Americas) and 350-380, or a range typed in. The search sweeps
+the spectrum in 12.5 kHz steps, so it also finds carriers half a channel off the grid.
+
+When the cell is lost, or is still heard but its signalling comes almost all with errors for 5 s, the neighbours
+heard strongest are tried first, then the band is swept.
+
+## Frequency calibration
+
+The HackRF's crystal can be off by tens of kHz and drifts with temperature. On the main carrier the cell announces,
+with a good signal and no call, it measures its own error with the AFC and corrects the HackRF's clock little by
+little: every 30 s while off, every 5 minutes after. The correction is kept (Mayhem's own) and shown in
+**INFO → CELULA**, next to the AFC.
+
+## TEA keys
+
+**Settings → Keys** adds, changes and deletes keys: the network (MCC and MNC), the cipher (TEA1, TEA2 or TEA3) and
+the network's static or common cipher key, 20 hex digits, typed with the on-screen keyboard. They are kept in
+`/TETRA/claves.txt` on the SD card (one per line: `214 1 TEA2 0123456789ABCDEF0123`), which can also be written on a
+PC. With the network's key the signalling (groups, private calls, allocations) and the voice are decrypted.
+**INFO → SEGUR** says whether the key decrypts or is wrong.
 
 ## Screen
 
@@ -81,7 +107,8 @@ release and publishes the version in the web flasher.
 
 ## Tests on a PC
 
-`tetra-host/` builds `tetra_iq` (I/Q → bits) and `tetra_sig_host` (signalling) with no dependencies. To compare the
+`tetra-host/` builds `tetra_iq` (I/Q → bits), `tetra_sig_host` (signalling) and `tea_host` (TEA decryption of
+signalling and voice with a test key) with no dependencies. To compare the
 voice against the ETSI reference (`speech_cmp`, `tetra_voice_host`) download its code first with
 `tools/get_etsi_codec.sh`: it is copyright ETSI and is not included in this repository.
 
@@ -91,7 +118,9 @@ at 48 kHz; `make dmo` builds `dmo_oracle` and `dmo_host`, which compare our DMO 
 
 ## License
 
-GPL-3.0-or-later (it uses mbelib-neo, which is GPL-3.0-or-later; Mayhem is GPL-2.0-or-later).
+GPL-3.0-or-later (it uses mbelib-neo, which is GPL-3.0-or-later; Mayhem is GPL-2.0-or-later). The TEA ciphers
+(`firmware-dv/common/tetra_tea.c`, the same code as M17Forge's) come from Midnight Blue's
+[TETRA_crypto](https://github.com/MidnightBlueLabs/TETRA_crypto), Apache-2.0.
 
 The ACELP tables (LSP and gain codebooks) are ETSI EN 300 395-2 data, copyright ETSI, and are not covered by the
 GPL. This repository does not include them: `firmware-dv/setup.sh` generates them from the mbelib-neo submodule (see

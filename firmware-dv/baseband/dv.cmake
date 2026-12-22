@@ -17,6 +17,7 @@ set(DV_TETRA_C
   ${DV_DIR}/baseband/tetra_acelp_tables_ram.c
   ${DV_NEO}/src/tetra/tetra_acelp_decoder.c
   ${DV_NEO}/src/tetra/tetra_acelp_dsp.c
+  ${DV_DIR}/common/tetra_tea.c
 )
 # in the firmware dedicated to TETRA the image is built in (no external app)
 if(TETRA_FIRMWARE)
@@ -32,8 +33,16 @@ set_source_files_properties(${DV_DIR}/baseband/proc_tetra_dv.cpp PROPERTIES COMP
 set_source_files_properties(${DV_TETRA_C} PROPERTIES COMPILE_FLAGS
   "-std=gnu11 -Os -w -ffunction-sections -fdata-sections -D__thread= -DNDEBUG -I${DV_NEO}/include -I${DV_NEO}/src -I${DV_NEO}/src/internal -I${DV_GEN}")
 # an external app's M0 part and M4 image share the 40 KiB m4_code region (the packer checks the total): the
-# default 32 KiB cap per image is lifted for this one
-target_link_libraries(baseband_tetra_dv.elf -Wl,--defsym=LD_M4_FLASH_LEN=38912)
+# default 32 KiB cap per image is lifted for this one. In the firmware dedicated to TETRA the app's M0 part is in the
+# firmware, so the image has all 40 KiB, and with them the ciphers (TEA, a key the user puts in); the external app has
+# no room for them
+if(TETRA_FIRMWARE)
+  target_link_libraries(baseband_tetra_dv.elf -Wl,--defsym=LD_M4_FLASH_LEN=40960)
+else()
+  target_link_libraries(baseband_tetra_dv.elf -Wl,--defsym=LD_M4_FLASH_LEN=38912)
+  set_source_files_properties(${DV_DIR}/baseband/proc_tetra_dv.cpp PROPERTIES COMPILE_FLAGS
+    "-Os -fcx-limited-range -DTETRA_DV_NO_TEA=1 ${DV_TETRA_FLAGS}")
+endif()
 
 ### Tetra DMO: TETRA direct mode receiver with voice (image PTDM, chosen from the TETRA screen)
 set(MODE_CPPSRC ${DV_DIR}/baseband/proc_tetra_dmo.cpp)

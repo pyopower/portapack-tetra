@@ -11,10 +11,10 @@ static bool print_all = false;
 #include <set>
 #include <tuple>
 static std::set<std::tuple<unsigned, unsigned, unsigned>> all_nb;
-static bool sig(void*, const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn)
+static bool sig(void*, const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn, uint8_t half)
 {
   const uint32_t before = mac.nwrk_count();
-  mac.block(t5, n, tn, fn, mn);
+  mac.block(t5, n, tn, fn, mn, half);
   if (mac.nwrk_count() != before)
     for (unsigned i = 0; i < mac.neighbours(); i++) all_nb.insert({mac.neighbour(i).cell_id, mac.neighbour(i).carrier, mac.neighbour(i).la});
   return mac.second_half_stolen();

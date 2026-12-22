@@ -200,6 +200,8 @@ public:
   bool stolen() const { return m_stolen; }
   uint8_t usage_marker() const { return m_marker; }
   uint8_t traffic_tn() const { return m_traffic_tn; }   // 0 = unknown (no BSCH yet)
+  uint8_t traffic_fn() const { return m_traffic_fn; }   // its frame and multiframe (0 = unknown), for its key stream
+  uint8_t traffic_mn() const { return m_traffic_mn; }
   uint32_t bursts() const { return m_bursts; }
   uint32_t traffic_slots() const { return m_traffic; }
   uint32_t bsch_count() const { return m_bsch; }
@@ -217,7 +219,8 @@ public:
 
   // signalling blocks (descrambled type-5 bits, 432 for SCH/F, 216 for SCH/HD / STCH) go to this function; for an
   // STCH it returns whether the second half slot is stolen too (dv::TetraMac::second_half_stolen)
-  typedef bool (*SigFn)(void* ctx, const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn);
+  // half: 1 for a second half slot (where its key stream starts, for encrypted signalling)
+  typedef bool (*SigFn)(void* ctx, const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn, uint8_t half);
   void set_signalling(SigFn f, void* ctx) { m_sig = f; m_sig_ctx = ctx; }
 
 private:
@@ -347,19 +350,20 @@ private:
     // frame 18 (23.3.1.3) and common / assigned control, unallocated: signalling only
     if (m_pending_fn == 18U || header == 0U || field1 < 4U) {
       if (m_sig) {
-        if (type == BURST_NDB) m_sig(m_sig_ctx, m_tch, 432, tn, fn, mn);
-        else { m_sig(m_sig_ctx, m_tch, 216, tn, fn, mn); m_sig(m_sig_ctx, m_tch + 216, 216, tn, fn, mn); }
+        if (type == BURST_NDB) m_sig(m_sig_ctx, m_tch, 432, tn, fn, mn, 0);
+        else { m_sig(m_sig_ctx, m_tch, 216, tn, fn, mn, 0); m_sig(m_sig_ctx, m_tch + 216, 216, tn, fn, mn, 1); }
       }
       return false;
     }
     // traffic slot: a stolen first half is an STCH, and the second one too when the first says so
-    if (type == BURST_NDB_SF && m_sig && m_sig(m_sig_ctx, m_tch, 216, tn, fn, mn)) {
-      m_sig(m_sig_ctx, m_tch + 216, 216, tn, fn, mn);
+    if (type == BURST_NDB_SF && m_sig && m_sig(m_sig_ctx, m_tch, 216, tn, fn, mn, 0)) {
+      m_sig(m_sig_ctx, m_tch + 216, 216, tn, fn, mn, 1);
       return false;
     }
     m_stolen = (type == BURST_NDB_SF);
     m_marker = (uint8_t)field1;
     m_traffic_tn = (uint8_t)m_pending_tn;
+    m_traffic_fn = fn; m_traffic_mn = mn;
     m_traffic++;
     return true;
   }
@@ -379,7 +383,7 @@ private:
   bool m_defer_bsch = false, m_bsch_req = false;
   uint8_t m_bsch_req_bits[120] = {};
   uint32_t m_bsch_req_slot = 0, m_time_fixes = 0;
-  uint8_t m_traffic_tn = 0;
+  uint8_t m_traffic_tn = 0, m_traffic_fn = 0, m_traffic_mn = 0;
   uint32_t m_sb_count = 0;
   uint8_t m_seq[432] = {}, m_seq3[120] = {};
   uint16_t m_surv[80] = {};

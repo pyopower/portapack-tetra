@@ -100,4 +100,15 @@ struct tetra_dv_status_t {
     uint8_t slot_priv[4];
     uint16_t resel;            // D-NWRK-BROADCAST cell re-select parameters (4 x 4 bits, 2 dB steps)
     volatile uint32_t filter_more[24];   // M0 -> M4: groups 9..32 of the filter (with filter_gssi)
+
+    // air interface encryption with keys the user put in /TETRA/claves.txt (M0 -> M4; keys_seq changes when they do):
+    // a network's (MCC, MNC) static or common cipher key and its cipher (1..3 = TEA1..3). Nothing finds a key
+    struct Key { uint16_t mcc, mnc; uint8_t alg; uint8_t ck[10]; };
+    static constexpr int KEYS = 8;
+    volatile Key keys[KEYS];
+    volatile uint32_t keys_seq;
+    volatile uint32_t rx_hz;       // M0 -> M4: the frequency received (the carrier number in the key)
+    uint8_t key_state;             // M4 -> M0: 0 no key for this cell, 1 decrypting, 2 the key looks wrong
+    uint32_t decrypted;            // signalling PDUs decrypted
+    uint32_t dec_slots;            // speech timeslots decrypted
 };

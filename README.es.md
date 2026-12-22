@@ -14,7 +14,9 @@ Este proyecto es para **investigación y aprendizaje** sobre el estándar TETRA.
 - Escuchar comunicaciones que no van dirigidas a ti, o difundir o aprovechar su contenido, **puede ser delito**
   según el país (en España, por ejemplo, el secreto de las comunicaciones y el artículo 197 del Código Penal).
   Infórmate de la ley de tu país antes de usarlo: **la responsabilidad del uso es solo tuya**.
-- **No descifra**: las llamadas cifradas (TEA o de extremo a extremo) se señalan en pantalla y no se reproducen.
+- **Cifrado**: solo descifra el cifrado de aire (TEA1, TEA2, TEA3) **con una clave que tengas tú** y metas tú
+  (Ajustes → Claves). No busca, recupera ni adivina claves. Sin clave, o con cifrado de extremo a extremo, las
+  llamadas cifradas se señalan en pantalla y no se reproducen.
 - **Transmisión**: solo mensajes cortos (SDS) en modo directo y **solo entre 430 y 440 MHz** (banda de
   radioaficionado; el firmware se niega fuera de ella). **Solo para radioaficionados con licencia en vigor e
   indicativo propio**, y dentro de lo que permita la ley de tu país: **consúltala antes de transmitir**. El firmware
@@ -30,6 +32,30 @@ Este proyecto es para **investigación y aprendizaje** sobre el estándar TETRA.
 Demodulador π/4-DQPSK propio → ráfagas, BSCH, AACH y señalización MAC → voz TCH/S → decodificador de canal
 (idéntico a ETSI) → ACELP de mbelib-neo → altavoz. Todo corre en el HackRF (M4 para la banda base, M0 para la
 interfaz), sobre la capa de hardware de Mayhem. Más detalle en [ARQUITECTURA.md](ARQUITECTURA.md).
+
+## Búsqueda de células
+
+**Ajustes → Banda de búsqueda** ofrece las bandas TETRA de recepción: 380-390 y 390-400 (emergencias y civil),
+410-430, 450-470, 915-921 (870-876 para oír terminales), 851-866 (América) y 350-380, o un rango a mano. La búsqueda
+barre el espectro en pasos de 12,5 kHz, así que también encuentra portadoras desplazadas medio canal.
+
+Si la célula deja de oírse, o se sigue oyendo pero su señalización llega casi toda con errores durante 5 s, prueba
+primero las vecinas que mejor se oyeron y luego barre la banda.
+
+## Calibración de frecuencia
+
+El cristal del HackRF puede desviarse decenas de kHz y deriva con la temperatura. Cuando está en la portadora
+principal que anuncia la célula, con buena señal y sin llamada, mide su propio error con el AFC y corrige el reloj
+del HackRF poco a poco: cada 30 s mientras haya error y cada 5 minutos después. La corrección se guarda (la misma de
+Mayhem) y se ve en **INFO → CELULA**, junto al AFC.
+
+## Claves TEA
+
+En **Ajustes → Claves** se añaden, cambian y borran claves: la red (MCC y MNC), el cifrado (TEA1, TEA2 o TEA3) y la
+clave estática o común de la red, de 20 cifras hexadecimales, con el teclado en pantalla. Se guardan en
+`/TETRA/claves.txt` de la SD (una por línea: `214 1 TEA2 0123456789ABCDEF0123`), que también se puede escribir en el
+ordenador. Con la clave de la red se descifran la señalización (grupos, llamadas privadas, asignaciones) y la voz.
+**INFO → SEGUR** dice si la clave descifra o si no vale.
 
 ## Pantalla
 
@@ -79,7 +105,8 @@ GitHub Actions lo compila en cada push (el `.bin` queda en los *artifacts* de la
 
 ## Pruebas en el ordenador
 
-`tetra-host/` compila sin dependencias `tetra_iq` (I/Q → bits) y `tetra_sig_host` (señalización). Para comparar
+`tetra-host/` compila sin dependencias `tetra_iq` (I/Q → bits), `tetra_sig_host` (señalización) y `tea_host`
+(descifrado TEA de la señalización y la voz con una clave de prueba). Para comparar
 la voz con la referencia de ETSI (`speech_cmp`, `tetra_voice_host`) hace falta descargar antes su código con
 `tools/get_etsi_codec.sh`: tiene copyright de ETSI y no se incluye en este repositorio.
 
@@ -89,7 +116,9 @@ Modo directo: `dmo_tx_test` (sin dependencias) codifica y modula un SDS como el 
 
 ## Licencia
 
-GPL-3.0-or-later (usa mbelib-neo, que es GPL-3.0-or-later; Mayhem es GPL-2.0-or-later).
+GPL-3.0-or-later (usa mbelib-neo, que es GPL-3.0-or-later; Mayhem es GPL-2.0-or-later). Los cifrados TEA
+(`firmware-dv/common/tetra_tea.c`, el mismo código que M17Forge) parten de
+[TETRA_crypto](https://github.com/MidnightBlueLabs/TETRA_crypto) de Midnight Blue, con licencia Apache-2.0.
 
 Las tablas del ACELP (*codebooks* LSP y de ganancia) son datos de ETSI EN 300 395-2 con copyright de ETSI y no
 están cubiertas por la GPL. Este repositorio no las incluye: `firmware-dv/setup.sh` las genera desde el submódulo

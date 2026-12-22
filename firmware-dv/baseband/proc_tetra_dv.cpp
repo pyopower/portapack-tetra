@@ -197,6 +197,30 @@ class TetraDvProcessor : public BasebandProcessor {
     uint32_t gssi_of[64] = {};                       // usage marker -> group, from MAC-RESOURCE type 110
     uint32_t party_of[64] = {};                      // usage marker -> who talks
     uint8_t enc_of[64] = {};                         // usage marker -> end-to-end encrypted call (or data)
+    uint8_t air_of[64] = {};                         // usage marker -> air interface encrypted, decrypted with a key
+    // the user's keys (from the M0's), and the one of this cell
+    tetra_key_t keys[tetra_dv_status_t::KEYS] = {};
+    uint16_t key_mcc[tetra_dv_status_t::KEYS] = {}, key_mnc[tetra_dv_status_t::KEYS] = {};
+    uint32_t keys_seen = 0;
+    const tetra_key_t* cell_key() {
+#if TETRA_DV_NO_TEA
+        return nullptr;
+#endif
+        if (status.keys_seq != keys_seen) {
+            keys_seen = status.keys_seq;
+            for (int i = 0; i < tetra_dv_status_t::KEYS; i++) {
+                uint8_t ck[10];
+                for (int b = 0; b < 10; b++) ck[b] = status.keys[i].ck[b];
+                const uint8_t a = status.keys[i].alg;
+                tetra_key_set(&keys[i], a == 1U ? TETRA_TEA1 : a == 2U ? TETRA_TEA2 : a == 3U ? TETRA_TEA3 : TETRA_TEA_NONE, ck);
+                key_mcc[i] = status.keys[i].mcc; key_mnc[i] = status.keys[i].mnc;
+            }
+        }
+        if (!status.mcc && !status.mnc) return nullptr;
+        for (int i = 0; i < tetra_dv_status_t::KEYS; i++)
+            if (keys[i].alg != TETRA_TEA_NONE && key_mcc[i] == status.mcc && key_mnc[i] == status.mnc) return &keys[i];
+        return nullptr;
+    }
     uint8_t priv_of[64] = {};                        // usage marker -> private call: priv_a calls priv_b
     uint32_t priv_a[64] = {}, priv_b[64] = {};
     struct PendingPriv { uint16_t call_id; uint32_t called, calling; uint8_t data; };
@@ -251,7 +275,7 @@ class TetraDvProcessor : public BasebandProcessor {
     unsigned phase3 = 0;
 
     enum : uint8_t { JOB_VOICE = 0, JOB_SIG = 1, JOB_BSCH = 2 };
-    struct Job { uint8_t bits[432]; uint8_t kind; bool stolen; bool reset; uint16_t nsig; uint8_t tn, fn, mn; uint32_t slot; };
+    struct Job { uint8_t bits[432]; uint8_t kind; bool stolen; bool reset; uint16_t nsig; uint8_t tn, fn, mn, half; uint32_t slot; };
     // the BSCH check decoded by the voice thread, applied by the baseband thread
     dv::TetraTraffic::BschInfo bsch_res{};
     uint32_t bsch_res_slot = 0, bsch_res_retune = 0;
@@ -287,14 +311,14 @@ class TetraDvProcessor : public BasebandProcessor {
     }
 
     // baseband thread: a signalling block for the voice thread (dropped when it is behind)
-    static bool on_signalling(void* ctx, const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn) {
+    static bool on_signalling(void* ctx, const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn, uint8_t half) {
         auto* self = static_cast<TetraDvProcessor*>(ctx);
         const uint32_t w = self->job_w.load(std::memory_order_relaxed);
         // keep two places free for voice
         if (w - self->job_r.load(std::memory_order_acquire) >= JOBS - 2U) { self->status.sig_dropped++; return false; }
         Job& j = self->jobs[w % JOBS];
         std::memcpy(j.bits, t5, n);
-        j.kind = JOB_SIG; j.nsig = (uint16_t)n; j.tn = tn; j.fn = fn; j.mn = mn;
+        j.kind = JOB_SIG; j.nsig = (uint16_t)n; j.tn = tn; j.fn = fn; j.mn = mn; j.half = half;
         self->job_w.store(w + 1U, std::memory_order_release);
         chBSemSignal(&self->job_sem);
         return false;
@@ -304,12 +328,16 @@ class TetraDvProcessor : public BasebandProcessor {
     // D-SETUP: the call's group, calling party and encryption; D-TX-GRANTED: who talks now
     static void on_resource(void* ctx, const dv::TetraResource& r) {
         auto* self = static_cast<TetraDvProcessor*>(ctx);
-        // air interface encryption: the address stays clear; such a call's speech cannot be decoded (not played,
-        // shown as encrypted)
-        if (r.enc_mode != 0U) {
+        // air interface encryption: the address stays clear; without the key such a call's speech cannot be decoded
+        // (not played, shown as encrypted). With it (decrypted, air_dec) it is read as a clear one and its speech
+        // decrypted. A usage marker's traffic is encrypted as its last MAC-RESOURCE (EN 300 392-7 6.7.1.3)
+        if (r.addr_type == 6U && r.usage_marker >= 4U) self->air_of[r.usage_marker & 63U] = r.enc_mode != 0U ? 1U : 0U;
+        if (r.enc_mode != 0U && !r.air_dec) {
             if (r.addr_type == 6U && r.usage_marker >= 4U) self->enc_of[r.usage_marker & 63U] = 3U;
             return;
         }
+        if (r.addr_type == 6U && r.usage_marker >= 4U && self->enc_of[r.usage_marker & 63U] == 3U)
+            self->enc_of[r.usage_marker & 63U] = 0U;   // decrypted now (a key put in, or judged right again)
         const bool um = r.addr_type == 6U && r.usage_marker >= 4U;
         const uint8_t u = r.usage_marker & 63U;
         // the usage marker's group (or called party): set by a D-SETUP only. The network also addresses the caller
@@ -321,7 +349,7 @@ class TetraDvProcessor : public BasebandProcessor {
         }
         // basic service information: circuit mode type (0 = speech), end-to-end encryption, communication type
         // (0 = point to point)
-        const bool any_setup = r.cmce == dv::CMCE_D_SETUP && r.enc_mode == 0U;
+        const bool any_setup = r.cmce == dv::CMCE_D_SETUP;   // clear, or decrypted
         const bool setup = any_setup && um;
         const bool p2p = any_setup && ((r.basic_service >> 2) & 3U) == 0U;
         const bool data = any_setup && (r.basic_service >> 5) != 0U;
@@ -412,6 +440,8 @@ class TetraDvProcessor : public BasebandProcessor {
         std::memcpy(j.bits, traffic.traffic(), 432);
         j.kind = JOB_VOICE;
         j.stolen = traffic.stolen();
+        j.tn = traffic.traffic_tn(); j.fn = traffic.traffic_fn(); j.mn = traffic.traffic_mn();
+        j.nsig = air_of[m & 63U];                    // its speech is to be decrypted
         j.reset = reset;
         job_w.store(w + 1U, std::memory_order_release);
         chBSemSignal(&job_sem);
@@ -428,11 +458,14 @@ class TetraDvProcessor : public BasebandProcessor {
             bsch_res_ready.store(true, std::memory_order_release);
             return;
         }
+        mac.set_key(cell_key(), status.colour_code, status.rx_hz);
         if (j.kind == JOB_SIG) {
-            if (j.nsig == 432U) mac.block(j.bits, 432, j.tn, j.fn, j.mn);
-            else mac.block(j.bits, 216, j.tn, j.fn, j.mn);
+            if (j.nsig == 432U) mac.block(j.bits, 432, j.tn, j.fn, j.mn, j.half);
+            else mac.block(j.bits, 216, j.tn, j.fn, j.mn, j.half);
             status.sig_good = mac.crc_good();
             status.sig_bad = mac.crc_bad();
+            status.decrypted = mac.decrypted();
+            status.key_state = !cell_key() ? 0U : mac.key_wrong() ? 2U : 1U;
             return;
         }
         if (j.reset) {
@@ -442,6 +475,19 @@ class TetraDvProcessor : public BasebandProcessor {
         }
         uint8_t frames[274], bfi[2];
         dv::tetra_speech_decode(j.bits, j.stolen, frames, bfi);
+        // air interface encryption: the speech frames' bits with the timeslot's key stream (as M17Forge's
+        // tetra_speech_decrypt: frame f from key stream bit 137 f, a stolen slot's second frame from bit 216)
+        if (j.nsig) {
+            const uint8_t* ks = mac.slot_keystream(j.tn, j.fn, j.mn);
+            if (ks) {
+                for (unsigned f = j.stolen ? 1U : 0U; f < 2U; f++)
+                    for (unsigned i = 0, k = j.stolen ? 216U : f * 137U; i < 137U; i++, k++)
+                        frames[f * 137U + i] ^= (uint8_t)((ks[k >> 3] >> (7U - (k & 7U))) & 1U);
+                status.dec_slots++;
+            } else {
+                bfi[0] = bfi[1] = 1;                  // no key stream (key wrong, time not known yet): not played as noise
+            }
+        }
         status.bad_frames += bfi[0] + bfi[1];
         status.good_frames += 2 - bfi[0] - bfi[1];
         if (j.stolen) tetra_dv_dbg[5]++;

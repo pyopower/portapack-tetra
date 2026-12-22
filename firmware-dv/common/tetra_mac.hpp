@@ -2,12 +2,14 @@
 // -> MAC-RESOURCE headers (21.4.3.1) -> address (SSI / usage marker) and channel allocation (21.5.2).
 // A MAC-RESOURCE whose address is "SSI + usage marker" (type 110) binds the downlink usage marker of a traffic
 // channel to that SSI (the GSSI of a group call, 23.5.5): with it the voice path can play only chosen groups.
-// The address and the channel allocation flag stay clear in encrypted PDUs (EN 300 392-7 6.7.1.2).
+// The address and the channel allocation flag stay clear in encrypted PDUs (EN 300 392-7 6.7.1.2); with the user's key
+// (TEA1/2/3, set_key) the rest is decrypted as M17Forge does (core/tetra/tetra_dl.c), the address read back from the ESI.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include <cstdint>
 #include "tetra_voice.hpp"
+#include "tetra_tea.h"
 
 namespace dv {
 
@@ -27,6 +29,7 @@ struct TetraResource {
   uint16_t call_id;      // D-SETUP, D-TX-GRANTED, D-CONNECT, D-TX-CEASED, D-RELEASE
   uint32_t party;        // D-SETUP calling party / D-TX-GRANTED transmitting party SSI (0 = absent)
   uint8_t basic_service; // D-SETUP basic service information (bit 4 = end-to-end encryption)
+  bool air_dec;          // air interface encrypted (enc_mode), decrypted with the user's key: read as if clear
 };
 
 // a neighbour cell from D-NWRK-BROADCAST (EN 300 392-2 18.4.1.4.1, 18.5.17)
@@ -48,7 +51,8 @@ public:
 
   // one signalling block of descrambled type-5 bits: 432 (SCH/F) or 216 (SCH/HD, STCH). Returns true when the CRC
   // matched. second_half_stolen tells (for an STCH) whether the next half slot is also signalling.
-  bool block(const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn)
+  // half: 1 for the second half slot (its key stream starts at bit 216)
+  bool block(const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn, uint8_t half = 0)
   {
     uint8_t* t4 = m_t4;
     uint8_t* t3 = m_t3;
@@ -60,12 +64,43 @@ public:
     if (!tetra_crc16_ok(m_t1, nbits - 4U)) { m_crc_bad++; return false; }
     m_crc_good++;
     m_tn = tn; m_fn = fn; m_mn = mn;
+    note_time(mn);
+    m_ks_base = half ? 216U : 0U;
     m_second_stolen = false;
     parse(nbits - 20U);
     return true;
   }
 
   bool second_half_stolen() const { return m_second_stolen; }   // after an STCH block
+
+  // The user's key for this cell (nullptr: none), the cell's colour code and the frequency received (0: unknown, the
+  // main carrier's number then). A new key is judged again from the start
+  void set_key(const tetra_key_t* k, unsigned cc, uint32_t rx_hz)
+  {
+    if (k != m_key) { m_key_bad = 0; m_key_wrong = false; m_ks_slot = 0; }
+    if (cc != m_cc || rx_hz != m_rx_hz) m_ks_slot = 0;
+    m_key = k; m_cc = (uint8_t)cc; m_rx_hz = rx_hz;
+  }
+  bool key_wrong() const { return m_key_wrong; }
+  uint32_t decrypted() const { return m_decrypted; }
+  bool hyper_known() const { return m_hyper_ok; }
+  // a traffic timeslot's key stream (432 bits, MSB first), for its speech; nullptr: no key, or the time not known
+  const uint8_t* slot_keystream(uint8_t tn, uint8_t fn, uint8_t mn)
+  {
+    if (m_key_wrong) return nullptr;
+    note_time(mn);
+    return keystream(tn, fn, mn) ? m_ks : nullptr;
+  }
+  // the bits of one MAC block already decoded (host tests: no channel coding)
+  void parse_decoded(const uint8_t* bits, unsigned nbits, uint8_t tn, uint8_t fn, uint8_t mn, uint8_t half = 0)
+  {
+    for (unsigned i = 0; i < nbits && i < sizeof(m_t1); i++) m_t1[i] = bits[i];
+    m_tn = tn; m_fn = fn; m_mn = mn;
+    note_time(mn);
+    m_ks_base = half ? 216U : 0U;
+    m_second_stolen = false;
+    parse(nbits);
+  }
   uint32_t crc_good() const { return m_crc_good; }
   uint32_t crc_bad() const { return m_crc_bad; }
   uint32_t resources() const { return m_res; }
@@ -113,6 +148,63 @@ public:
   uint16_t reselect_params() const { return m_resel; }
 
 private:
+  // the hyperframe goes on when the multiframe number wraps (60 -> 1); SYSINFO sets it again
+  void note_time(uint8_t mn)
+  {
+    if (!mn) return;
+    if (m_last_mn && mn < m_last_mn) m_hn++;
+    m_last_mn = mn;
+  }
+
+  // the timeslot's key stream (EN 300 392-7 6.3): the key changed by TB5 for the carrier received, the location area
+  // and the colour code; the timeslot's time as its initial value. Made once a timeslot
+  bool keystream(uint8_t tn, uint8_t fn, uint8_t mn)
+  {
+#if TETRA_DV_NO_TEA
+    (void)tn; (void)fn; (void)mn;
+    return false;                                         // an external app: no room for the ciphers
+#endif
+    static const int32_t OFFSET_HZ[4] = {0, 6250, -6250, 12500};
+    if (!m_key || m_key->alg == TETRA_TEA_NONE || !m_hyper_ok || !m_sysinfo || !tn || !fn || !mn) return false;
+    const uint32_t slot = (uint32_t)tn | (uint32_t)fn << 3 | (uint32_t)mn << 8 | (uint32_t)m_hn << 14;
+    if (slot == m_ks_slot) return true;
+    unsigned cn = m_main_cn;
+    if (m_rx_hz && m_band) {
+      const int32_t d = (int32_t)(m_rx_hz - m_band * 100000000U) - OFFSET_HZ[m_offset & 3U];
+      if (d < 0) return false;
+      cn = (unsigned)((d + 12500) / 25000);
+    }
+    uint8_t eck[TETRA_KEY_BYTES];
+    tetra_tb5(m_key->ck, cn, m_la, m_cc, eck);
+    if (!tetra_tea(m_key->alg, eck, tetra_tea_iv(tn, fn, mn, m_hn), m_ks, TETRA_KS_BYTES)) return false;
+    m_ks_slot = slot;
+    return true;
+  }
+
+  // bits from .. to of the block, with the key stream from the block's start on (each TM-SDU starts it again, 6.4.2.2)
+  void decrypt(unsigned from, unsigned to)
+  {
+    for (unsigned i = from, k = m_ks_base; i < to && k < 432U; i++, k++) m_t1[i] ^= (uint8_t)((m_ks[k >> 3] >> (7U - (k & 7U))) & 1U);
+  }
+
+  // A decrypted TM-SDU with an MLE protocol discriminator there isn't (18.5.21), or a CMCE PDU type there isn't
+  // (14.7.1), was decrypted with the wrong key or time: a run of them says the key is wrong
+  void judge(unsigned q, unsigned end)
+  {
+    if (q + 4U > end) return;
+    const unsigned llc = val(q, 4);
+    if (llc > 7U) return;
+    q += 4U + ((llc & 3U) == 0U ? 2U : (llc & 3U) == 1U ? 1U : 0U);
+    if (q + 3U > end) return;
+    const unsigned pd = val(q, 3);
+    if (pd == 0U || pd == 3U || pd == 7U || (pd == 2U && q + 8U <= end && val(q + 3, 5) - 17U < 14U))
+      m_key_bad = (uint8_t)(m_key_bad + 4U > 16U ? 16U : m_key_bad + 4U);
+    else if (m_key_bad)
+      m_key_bad--;
+    if (m_key_bad >= KEY_BAD) m_key_wrong = true;
+    else if (!m_key_bad) m_key_wrong = false;
+  }
+
   unsigned val(unsigned pos, unsigned n) const
   {
     unsigned v = 0;
@@ -161,10 +253,16 @@ private:
         if (q + 3U > end) return;
         if (val(q++, 1)) q += 4U;                           // power control
         if (val(q++, 1)) q += 8U;                           // basic slot granting
+        const bool fill = val(p + 2, 1) != 0U;
+        // encrypted: what follows the channel allocation flag, but the fill bits (EN 300 392-7 6.7.1.2)
+        if (enc != 0U && q < end && keystream(m_tn, m_fn, m_mn)) {   // with a key judged wrong too: it may come right
+          decrypt(q + 1U, strip_fill(q + 1U, end, fill));
+          r.air_dec = true;
+        }
         r.has_alloc = val(q++, 1) != 0U;
-        bool sdu_ok = enc == 0U;                              // TM-SDU readable here: clear
+        bool sdu_ok = enc == 0U || r.air_dec;                 // TM-SDU readable here: clear, or decrypted
         if (r.has_alloc) {
-          if (enc != 0U) r.alloc_unread = true;             // ciphertext from here on
+          if (enc != 0U && !r.air_dec) r.alloc_unread = true;   // ciphertext from here on
           else if (q + 22U <= end) {
             r.alloc_type = (uint8_t)val(q, 2); r.timeslots = (uint8_t)val(q + 2, 4);
             r.up_down = (uint8_t)val(q + 6, 2); r.carrier = (uint16_t)val(q + 10, 12);
@@ -177,13 +275,25 @@ private:
             if (r.up_down == 0U) sdu_ok = false;            // augmented allocation: not followed
           } else { r.alloc_unread = true; sdu_ok = false; }
         }
+        if (r.air_dec) {
+          judge(q, strip_fill(q, end, fill));
+          if (m_key_wrong) {                                // as without the key
+            r.air_dec = false; sdu_ok = false;
+            if (r.has_alloc) r.alloc_unread = true;
+          } else {
+            m_decrypted++;
+#if !TETRA_DV_NO_TEA
+            if (at == 1U || at == 5U || at == 6U) r.ssi = tetra_ssi(m_key->esi, r.ssi);   // the address was the ESI
+#endif
+          }
+        }
         if (li == 63U) {                                     // first fragment: the TM-SDU goes on in MAC-FRAG / MAC-END
           m_frag_on = sdu_ok;
           m_frag_len = 0;
           m_frag_tn = m_tn;
-          if (sdu_ok) { m_frag_res = r; frag_append(q, strip_fill(q, end, val(p + 2, 1) != 0U)); }
+          if (sdu_ok) { m_frag_res = r; frag_append(q, strip_fill(q, end, fill)); }
         } else if (sdu_ok) {
-          read_sdu(r, q, strip_fill(q, end, val(p + 2, 1) != 0U));
+          read_sdu(r, q, strip_fill(q, end, fill));
         }
         m_res++;
         if (enc) m_res_enc++; else m_res_clear++;
@@ -192,8 +302,15 @@ private:
         p = end;
       } else if (type == 1U) {                              // MAC-FRAG (rest of the block) or MAC-END
         const bool fill = val(p + 3, 1) != 0U;
+        // a fragment of an encrypted TM-SDU: decrypted with its own timeslot's key stream
+        const bool ours = m_frag_on && m_frag_tn == m_tn, enc = ours && m_frag_res.enc_mode != 0U;
+        if (enc && !keystream(m_tn, m_fn, m_mn)) { m_frag_on = false; return; }
         if (val(p + 2, 1) == 0U) {                          // MAC-FRAG: the rest of the block
-          if (m_frag_on && m_frag_tn == m_tn) frag_append(p + 4U, strip_fill(p + 4U, nbits, fill));
+          if (ours) {
+            const unsigned stop = strip_fill(p + 4U, nbits, fill);
+            if (enc) decrypt(p + 4U, stop);
+            frag_append(p + 4U, stop);
+          }
           return;
         }
         const unsigned li = val(p + 5, 6);                  // MAC-END
@@ -201,6 +318,7 @@ private:
         const unsigned end = p + li * 8U < nbits ? p + li * 8U : nbits;
         unsigned q = p + 11U;
         if (val(q++, 1)) q += 8U;                           // basic slot granting
+        if (enc && q < end) decrypt(q + 1U, strip_fill(q + 1U, end, fill));   // as MAC-RESOURCE
         if (val(q++, 1)) m_frag_on = false;                 // channel allocation here: not followed
         if (m_frag_on && m_frag_tn == m_tn && q <= end) {
           frag_append(q, strip_fill(q, end, fill));
@@ -229,6 +347,8 @@ private:
           m_rxlev_min = (uint8_t)val(p + 31, 4);
           m_cck = val(p + 43, 1) != 0U;
           m_hyper_cck = (uint16_t)val(p + 44, 16);          // hyperframe number, or the cipher key identifier
+          if (band >= 1U && band <= 9U) m_main_cn = (uint16_t)carrier;
+          if (!m_cck && m_mn) { m_hn = m_hyper_cck; m_last_mn = m_mn; m_hyper_ok = true; }
           m_opt_flag = (uint8_t)val(p + 60, 2);
           // flag 3: extended services broadcast, in sections (2 bits): section 0 has the security information
           if (m_opt_flag == 3U && val(p + 62, 2) == 0U) m_opt_val = val(p + 62, 20) | 0x100000U;   // bit 20: seen
@@ -346,7 +466,7 @@ private:
     m_nwrk++;
   }
 
-  const uint8_t* m_bits = m_t1;
+  const uint8_t* m_bits = m_t1;   // decrypt() writes m_t1 itself
   uint8_t m_frag[1024] = {};
   unsigned m_frag_len = 0;
   bool m_frag_on = false;
@@ -374,6 +494,15 @@ private:
   void* m_sds_ctx = nullptr;
   uint8_t m_tn = 0, m_fn = 0, m_mn = 0;
   bool m_second_stolen = false;
+  // air interface encryption
+  static constexpr uint8_t KEY_BAD = 12;
+  const tetra_key_t* m_key = nullptr;
+  uint8_t m_cc = 0, m_last_mn = 0, m_key_bad = 0;
+  uint32_t m_rx_hz = 0, m_ks_slot = 0, m_decrypted = 0;
+  uint16_t m_hn = 0, m_main_cn = 0;
+  unsigned m_ks_base = 0;
+  bool m_hyper_ok = false, m_key_wrong = false;
+  uint8_t m_ks[TETRA_KS_BYTES] = {};
 };
 
 }  // namespace dv

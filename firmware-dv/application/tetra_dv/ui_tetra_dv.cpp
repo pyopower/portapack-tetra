@@ -347,7 +347,11 @@ void InfoPanel::paint(Painter& p) {
         row(y + 20, "ZONA (LA)", to_string_dec_uint(i_.la));
         row(y + 38, "PRINCIPAL", i_.main_hz ? mhz(i_.main_hz) + " MHz" : std::string("?"));
         row(y + 56, "SENAL", to_string_dec_int(i_.power_db10 / 10) + " dB  " + to_string_dec_uint(i_.quality) + "%");
-        row(y + 74, "AFC", to_string_dec_int(i_.afc_hz) + " Hz");
+        {
+            const int32_t c = i_.cal_ppb < 0 ? -i_.cal_ppb : i_.cal_ppb;
+            row(y + 74, "AFC", to_string_dec_int(i_.afc_hz) + " Hz  cal " + (i_.cal_ppb < 0 ? "-" : "+") +
+                                   to_string_dec_uint(c / 1000) + "." + to_string_dec_uint((c % 1000) / 100) + " ppm");
+        }
         const bool aie = (i_.services >> 1) & 1U;
         row(y + 92, "CIFRADO AIRE", aie ? (i_.res_enc ? "SI" : "ofrecido") : "no");
         const uint32_t tot = i_.res_enc + i_.res_clear;
@@ -427,9 +431,13 @@ void InfoPanel::paint(Painter& p) {
         row(y + 122, "COD. SISTEMA", to_string_dec_uint(i_.syscode));
         row(y + 140, "CLASE ABONADO", to_string_hex(i_.subclass, 4));
         row(y + 158, "COLOR (CC)", to_string_dec_uint(i_.cc));
-        small(p, x + 4, y + 186, "Con cifrado ofrecido, cada terminal puede", DIM, BG);
-        small(p, x + 4, y + 197, "ir cifrado (clase 3) o en claro (clase 1):", DIM, BG);
-        small(p, x + 4, y + 208, "MSG CIFRADOS dice cuanto va cifrado.", DIM, BG);
+        // the user's key for this network (/TETRA/claves.txt)
+        row(y + 176, "TU CLAVE", !i_.n_keys ? std::string("ninguna") : i_.key_state == 1U ? std::string("descifrando")
+                                 : i_.key_state == 2U ? std::string("NO VALE") : std::string("no para esta red"));
+        if (i_.key_state)
+            small(p, x + 4, y + 196, to_string_dec_uint(i_.decrypted) + " msg y " + to_string_dec_uint(i_.dec_slots) +
+                                         " tramas de voz descifradas", DIM, BG);
+        small(p, x + 4, y + 208, "Claves en /TETRA/claves.txt de la SD", DIM, BG);
         return;
     }
     small(p, x + 4, y + 4, "POSICIONES (LIP)   POSIC otra vez: MAPA", DIM, BG);
@@ -644,8 +652,8 @@ void TetraGroupsView::finish(bool all) {
 
 TetraSettingsView::TetraSettingsView(NavigationView& nav, bool auto_search, uint32_t lo, uint32_t hi,
                                      uint8_t* priv_mode, uint8_t* wake, std::function<void(bool, uint32_t, uint32_t)> on_done,
-                                     std::function<void()> on_dmo, uint8_t* orient)
-    : nav_{nav}, on_done_{on_done}, on_dmo_{on_dmo} {
+                                     std::function<void()> on_dmo, uint8_t* orient, std::function<void()> on_keys)
+    : nav_{nav}, on_done_{on_done}, on_dmo_{on_dmo}, on_keys_{on_keys} {
     add_children({&text_amp, &text_lna, &text_vga, &text_band, &text_to, &text_mhz, &field_rf_amp, &field_lna,
                   &field_vga, &check_auto, &field_plan, &field_lo, &field_hi, &text_screen, &field_screen,
                   &text_bright, &text_priv, &field_priv, &text_wake, &field_wake, &button_ok});
@@ -705,6 +713,10 @@ TetraSettingsView::TetraSettingsView(NavigationView& nav, bool auto_search, uint
     };
     field_lo.on_change = typed;
     field_hi.on_change = typed;
+    if (on_keys_) {
+        add_child(&button_keys);
+        button_keys.on_select = [this](Button&) { on_keys_(); };
+    }
     if (on_dmo_) {
         add_child(&button_dmo);
         button_dmo.on_select = [this](Button&) {
@@ -725,6 +737,134 @@ TetraSettingsView::TetraSettingsView(NavigationView& nav, bool auto_search, uint
 
 void TetraSettingsView::focus() {
     button_ok.focus();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The user's TEA keys
+
+static const char HEX[] = "0123456789ABCDEF";
+
+static std::string key_hex(const tetra_dv_status_t::Key& k) {
+    std::string h;
+    for (int b = 0; b < 10; b++) { h += HEX[k.ck[b] >> 4]; h += HEX[k.ck[b] & 15]; }
+    return h;
+}
+
+// the keys to /TETRA/claves.txt, as load_keys reads them
+static void write_keys(const tetra_dv_status_t::Key* keys, int n) {
+    File f;
+    if (f.create(u"/TETRA/claves.txt")) return;
+    f.write_line("# Claves TEA: MCC MNC TEA1|TEA2|TEA3 clave (20 cifras hex). Solo claves que tengas tu.");
+    for (int i = 0; i < n; i++)
+        f.write_line(to_string_dec_uint(keys[i].mcc) + " " + to_string_dec_uint(keys[i].mnc) + " TEA" +
+                     to_string_dec_uint(keys[i].alg) + " " + key_hex(keys[i]));
+}
+
+TetraKeysView::TetraKeysView(NavigationView& nav, tetra_dv_status_t::Key* keys, uint8_t* n, std::function<void()> changed)
+    : nav_{nav}, keys_{keys}, n_{n}, changed_{changed} {
+    add_children({&text_head, &text_none, &button_new, &button_back});
+    for (int i = 0; i < tetra_dv_status_t::KEYS; i++) {
+        add_child(rows_[i]);
+        rows_[i]->on_select = [this, i](Button&) { edit(i); };
+    }
+    button_new.on_select = [this](Button&) { if (*n_ < tetra_dv_status_t::KEYS) edit(*n_); };
+    button_back.on_select = [this](Button&) { nav_.pop(); };
+    refresh();
+}
+
+void TetraKeysView::refresh() {
+    for (int i = 0; i < tetra_dv_status_t::KEYS; i++) {
+        const bool on = i < *n_;
+        rows_[i]->hidden(!on);
+        if (on) {
+            const std::string h = key_hex(keys_[i]);
+            // the key's ends only: the rest stays off the screen
+            rows_[i]->set_text(to_string_dec_uint(keys_[i].mcc) + "/" + to_string_dec_uint(keys_[i].mnc) + " TEA" +
+                              to_string_dec_uint(keys_[i].alg) + " " + h.substr(0, 4) + "..." + h.substr(16));
+        }
+    }
+    text_none.hidden(*n_ != 0);
+    button_new.set_text(*n_ < tetra_dv_status_t::KEYS ? "NUEVA" : "(llena)");
+    set_dirty();
+}
+
+void TetraKeysView::edit(int i) {
+    nav_.push<TetraKeyEditView>(keys_, n_, i, changed_);
+}
+
+void TetraKeysView::focus() {
+    if (*n_) rows_[0]->focus(); else button_new.focus();
+}
+
+TetraKeyEditView::TetraKeyEditView(NavigationView& nav, tetra_dv_status_t::Key* keys, uint8_t* n, int i,
+                                   std::function<void()> changed)
+    : nav_{nav}, keys_{keys}, n_{n}, i_{i}, changed_{changed} {
+    add_children({&text_mcc, &field_mcc, &text_mnc, &field_mnc, &text_alg, &field_alg, &text_key, &field_key,
+                  &text_state, &text_note1, &text_note2, &button_save, &button_cancel});
+    if (i_ < *n_) {
+        add_child(&button_del);
+        field_mcc.set_value(keys_[i_].mcc);
+        field_mnc.set_value(keys_[i_].mnc);
+        field_alg.set_by_value(keys_[i_].alg);
+        hex_ = key_hex(keys_[i_]);
+    } else {
+        field_alg.set_by_value(2);
+    }
+    field_key.set_text(hex_);
+    field_key.on_select = [this](TextField&) {
+        edit_ = hex_;
+        text_prompt(nav_, edit_, 20, ENTER_KEYBOARD_MODE_ALPHA, [this](std::string& v) {
+            hex_.clear();
+            for (char c : v) if (c != ' ') hex_ += (c >= 'a' && c <= 'f') ? (char)(c - 32) : c;
+            field_key.set_text(hex_);
+        });
+    };
+    button_save.on_select = [this](Button&) { save(); };
+    button_cancel.on_select = [this](Button&) { nav_.pop(); };
+    button_del.on_select = [this](Button&) {
+        for (int k = i_; k + 1 < *n_; k++) keys_[k] = keys_[k + 1];
+        (*n_)--;
+        write_keys(keys_, *n_);
+        if (changed_) changed_();
+        nav_.pop();
+    };
+}
+
+void TetraKeyEditView::save() {
+    tetra_dv_status_t::Key k{};
+    if (hex_.size() != 20) { text_state.set("Faltan cifras: son 20"); return; }
+    for (int b = 0; b < 20; b++) {
+        const char c = hex_[b];
+        const int v = c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (v < 0) { text_state.set("Solo 0-9 y A-F"); return; }
+        k.ck[b / 2] = (uint8_t)(k.ck[b / 2] << 4 | v);
+    }
+    k.mcc = (uint16_t)field_mcc.value();
+    k.mnc = (uint16_t)field_mnc.value();
+    k.alg = (uint8_t)field_alg.selected_index_value();
+    // one key per network: another entry of the same network is replaced (and the one edited, if it was one, goes)
+    const bool existed = i_ < *n_;
+    int same = -1;
+    for (int j = 0; j < *n_; j++) if (j != i_ && keys_[j].mcc == k.mcc && keys_[j].mnc == k.mnc) same = j;
+    if (same >= 0) {
+        keys_[same] = k;
+        if (existed) {
+            for (int j = i_; j + 1 < *n_; j++) keys_[j] = keys_[j + 1];
+            (*n_)--;
+        }
+    } else if (existed) {
+        keys_[i_] = k;
+    } else {
+        if (*n_ >= tetra_dv_status_t::KEYS) { text_state.set("No caben mas"); return; }
+        keys_[(*n_)++] = k;
+    }
+    write_keys(keys_, *n_);
+    if (changed_) changed_();
+    nav_.pop();
+}
+
+void TetraKeyEditView::focus() {
+    field_key.focus();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -816,7 +956,9 @@ TetraDvView::TetraDvView(NavigationView& nav)
             save();
             auto& nav = nav_;
             nav.replace<TetraDmoView>();
-        }, &orient_);
+        }, &orient_, [this]() {
+            nav_.push<TetraKeysView>(keys_, &n_keys_, [this]() { keys_seq_ += 2U; });   // the M4 gets them again
+        });
     };
 
     // filter and sampling rate always the receiver's own: Mayhem's app settings (rx_tetra_dv.ini) keep the ones in use
@@ -958,6 +1100,66 @@ void TetraDvView::apply_filter() {
 void TetraDvView::load_names() {
     n_names_ = load_name_file(u"/TETRA/grupos.txt", names_, MAX_NAMES);
     n_cell_names_ = load_name_file(u"/TETRA/celulas.txt", cell_names_, MAX_CELL_NAMES);
+    load_keys();
+}
+
+// /TETRA/claves.txt: a network's cipher key the user has, one per line: "214 1 TEA2 0123456789ABCDEF0123" (MCC, MNC,
+// cipher, the static or common cipher key in 20 hex digits; '#' comments). Nothing here finds a key
+void TetraDvView::load_keys() {
+    n_keys_ = 0;
+    File f;
+    if (!f.open(u"/TETRA/claves.txt")) {
+        std::string line;
+        char buf[64];
+        bool eof = false;
+        while (!eof && n_keys_ < tetra_dv_status_t::KEYS) {
+            auto r = f.read(buf, sizeof(buf));
+            if (r.is_error() || *r == 0) { eof = true; buf[0] = '\n'; }
+            const size_t n = (r.is_error() || *r == 0) ? 1 : *r;
+            for (size_t i = 0; i < n && n_keys_ < tetra_dv_status_t::KEYS; i++) {
+                const char ch = buf[i];
+                if (ch != '\n' && ch != '\r') { if (line.size() < 80) line += ch; continue; }
+                // four words: MCC, MNC, TEAn, the key
+                std::string w[4];
+                int nw = 0;
+                for (size_t k = 0; k < line.size() && line[0] != '#'; k++) {
+                    const char c = line[k];
+                    if (c == ' ' || c == '\t' || c == ',' || c == ';') { if (nw < 4 && !w[nw].empty()) nw++; continue; }
+                    if (nw < 4) w[nw] += c;
+                }
+                if (nw < 4 && !w[nw].empty()) nw++;
+                line.clear();
+                if (nw != 4 || w[3].size() != 20 || w[2].size() != 4 || (w[2][0] != 'T' && w[2][0] != 't')) continue;
+                const char a = w[2][3];
+                if (a < '1' || a > '3') continue;
+                tetra_dv_status_t::Key k{};
+                bool ok = true;
+                for (char c : w[0]) { if (c < '0' || c > '9') ok = false; k.mcc = (uint16_t)(k.mcc * 10 + (c - '0')); }
+                for (char c : w[1]) { if (c < '0' || c > '9') ok = false; k.mnc = (uint16_t)(k.mnc * 10 + (c - '0')); }
+                for (int b = 0; b < 20; b++) {
+                    const char c = w[3][b];
+                    const int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                    if (v < 0) { ok = false; break; }
+                    k.ck[b / 2] = (uint8_t)(k.ck[b / 2] << 4 | v);
+                }
+                if (!ok) continue;
+                k.alg = (uint8_t)(a - '0');
+                keys_[n_keys_++] = k;
+            }
+        }
+    }
+    keys_seq_ += 2U;   // odd values never: 0 is the M4's "none sent yet"
+}
+
+// the keys to the M4: again whenever its copy is not this one (a new key file, or the M4 started again)
+void TetraDvView::send_keys(tetra_dv_status_t* s) {
+    if (s->keys_seq == keys_seq_) return;
+    for (int i = 0; i < tetra_dv_status_t::KEYS; i++) {
+        const tetra_dv_status_t::Key k = i < n_keys_ ? keys_[i] : tetra_dv_status_t::Key{};
+        s->keys[i].mcc = k.mcc; s->keys[i].mnc = k.mnc; s->keys[i].alg = k.alg;
+        for (int b = 0; b < 10; b++) s->keys[i].ck[b] = k.ck[b];
+    }
+    s->keys_seq = keys_seq_;
 }
 
 void TetraDvView::note_id(uint32_t hz, uint8_t id) {
@@ -1167,6 +1369,8 @@ void TetraDvView::fill_info(const tetra_dv_status_t& s) {
     set(i.res_enc, s.res_enc); set(i.res_clear, s.res_clear / 50 * 50);
     set(i.sig_good, s.sig_good / 50 * 50); set(i.sig_bad, s.sig_bad);
     set(i.priv_seen, s.priv_seen);
+    set(i.cal_ppb, persistent_memory::correction_ppb());
+    set(i.n_keys, n_keys_); set(i.key_state, s.key_state); set(i.decrypted, s.decrypted); set(i.dec_slots, s.dec_slots / 10 * 10);
     i.now_s = frames_running_ / 60U;
     for (int k = 0; k < 32; k++) i.chosen[k] = (k < MAX_GROUPS && filter_on_) ? chosen_[k] : (k < MAX_GROUPS ? chosen_[k] : 0U);
     // who talks in which group: the terminal -> group map (newest first)
@@ -1264,11 +1468,58 @@ void TetraDvView::end_call() {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Cell search, 60 times a second: keep the carrier while it gives BSCHs; after 6 s without, sweep the band's power
-// in 25 kHz steps (50 ms each), then try the strongest carriers until one gives a BSCH (3 s each).
+// in 12.5 kHz steps (1 MHz a shot), then try the strongest carriers until one gives a BSCH (3 s each).
+
+// The HackRF's crystal is off by up to some 20 ppm and drifts with temperature; a TETRA cell's main carrier is where it
+// says (SYSINFO). Tuned exactly there, in a good signal and no call, the demodulator's frequency offset (AFC) is the
+// HackRF's own error: averaged 10 s, it corrects Mayhem's clock (ppb, kept) by 70 % of it, at most 2 ppm a step (the demodulator follows it), so
+// the next carrier is found at once. A step every 30 s while off, every 5 minutes once within 300 Hz. The sign is found
+// by the first step (an error that grew: the other way), and a correction that changes nothing (a board on an
+// external reference) is given up after three steps.
+void TetraDvView::calibrate(const tetra_dv_status_t* s, uint32_t f) {
+    if (cal_off_ || model_.playing || s->quality < 80U || !s->locked) { cal_n_ = 0; return; }
+    if (cal_wait_) { cal_wait_--; return; }
+    cal_sum_ += s->afc_hz;
+    if (++cal_n_ < 10U * 60U) return;
+    const int32_t err = (int32_t)(cal_sum_ / (int64_t)cal_n_);
+    cal_sum_ = 0; cal_n_ = 0;
+    const int32_t a = err < 0 ? -err : err;
+    if (cal_steps_) {
+        const int32_t was = cal_last_err_ < 0 ? -cal_last_err_ : cal_last_err_;
+        if (a > was + was / 4) {                         // grew: the wrong way, back and the other way round
+            cal_sign_ = (int8_t)-cal_sign_;
+        } else if (a > (was * 9) / 10 && was > 300) {    // no change: the correction does not reach this clock
+            if (cal_steps_ >= 3U) {                      // given up: Mayhem's correction as it was
+                cal_off_ = true;
+                persistent_memory::set_correction_ppb(cal_start_ppb_);
+                portapack::clock_manager.set_reference_ppb(cal_start_ppb_);
+                return;
+            }
+        }
+    }
+    if (a <= 300) { cal_wait_ = 5U * 60U * 60U; cal_last_err_ = err; return; }
+    // ppb of the error at this frequency, 70 % of it, at most 2 ppm a step and 30 ppm in all
+    int64_t step = (int64_t)err * 1000000000LL / (int64_t)f * 7 / 10 * cal_sign_;
+    if (step > 2000) step = 2000;
+    if (step < -2000) step = -2000;
+    if (!cal_steps_) cal_start_ppb_ = persistent_memory::correction_ppb();
+    int32_t ppb = persistent_memory::correction_ppb() + (int32_t)step;
+    if (ppb > 30000) ppb = 30000;
+    if (ppb < -30000) ppb = -30000;
+    persistent_memory::set_correction_ppb(ppb);
+    portapack::clock_manager.set_reference_ppb(ppb);
+    cal_last_err_ = err;
+    cal_steps_++;
+    cal_wait_ = 30U * 60U;
+}
 
 // keep_cell: another carrier of the same cell (trunking): the M4 keeps its scrambling code
 void TetraDvView::tune(uint32_t f, bool keep_cell) {
-    if (m4_status_) m4_status_->retune_keep_cell = keep_cell ? 1 : 0;
+    if (m4_status_) {
+        m4_status_->retune_keep_cell = keep_cell ? 1 : 0;
+        sig_good_at_ = m4_status_->sig_good; sig_bad_at_ = m4_status_->sig_bad;   // a new carrier: judged from now
+    }
+    fail_frames_ = 0; fail_secs_ = 0;
     field_frequency.set_value(f);
 }
 
@@ -1298,7 +1549,10 @@ void TetraDvView::add_cand(uint32_t f, float p) {
     for (int i = 0; i < n_cand_; i++)
         if ((f > cand_[i].f ? f - cand_[i].f : cand_[i].f - f) < 50000U) near = i;
     if (near >= 0) {
-        if (p > cand_[near].p) {             // replace it, then move it up
+        // the 25 kHz grid first: a carrier half a channel off it only when clearly (1 dB) stronger there
+        const bool grid = (f - search_lo_) % 25000U == 0U, was_grid = (cand_[near].f - search_lo_) % 25000U == 0U;
+        const float w = grid == was_grid ? 1.0f : grid ? 1.26f : 1.0f / 1.26f;
+        if (p * w > cand_[near].p) {         // replace it, then move it up
             int i = near;
             while (i > 0 && cand_[i - 1].p < p) { cand_[i] = cand_[i - 1]; i--; }
             cand_[i] = {f, p};
@@ -1356,7 +1610,17 @@ void TetraDvView::search_known(bool with_neighbours) {
         if (hz < search_lo_ || hz > search_hi_) return;   // only the band chosen in AJUSTES
         cand_[n_cand_++] = {hz, p};
     };
-    if (with_neighbours) for (int i = 0; i < n_nb_ && n_cand_ < 4; i++) add(nb_[i].hz, nb_[i].p);
+    // the 4 neighbours heard strongest when last measured first (not measured yet: in the network's order, after)
+    if (with_neighbours) {
+        bool taken[MAX_NB] = {};
+        for (int c = 0; c < 4 && c < n_nb_; c++) {
+            int best = -1;
+            for (int i = 0; i < n_nb_; i++)
+                if (!taken[i] && (best < 0 || nb_[i].p > nb_[best].p)) best = i;
+            taken[best] = true;
+            add(nb_[best].hz, nb_[best].p);
+        }
+    }
     for (int i = 0; i < MAX_USED; i++) add(used_[i].hz, 0.0f);
     add(saved_freq_, 0.0f);
     if (!n_cand_) { start_search(); return; }
@@ -1372,6 +1636,8 @@ void TetraDvView::on_frame() {
     tetra_dv_status_t* s = m4_status_;
     tetra_ui_dbg[0]++;
     if (!s) return;
+    send_keys(s);
+    s->rx_hz = receiver_model.target_frequency();
     tetra_ui_dbg[1] = (uint32_t)search_;
     tetra_ui_dbg[2] = shot_lo_;
     tetra_ui_dbg[3] = (uint32_t)n_cand_;
@@ -1455,6 +1721,22 @@ void TetraDvView::on_frame() {
                         break;
                     }
                 }
+                // a cell failing: its bursts still come (so it is never lost) but its signalling is mostly CRC errors,
+                // 5 s in a row: lost, as without bursts. A carrier with no signalling to judge (traffic) never fails
+                if (++fail_frames_ >= 60U) {
+                    const uint32_t good = s->sig_good - sig_good_at_, bad = s->sig_bad - sig_bad_at_;
+                    sig_good_at_ = s->sig_good; sig_bad_at_ = s->sig_bad;
+                    const bool failing = bad >= 3U && good * 4U < bad;
+                    fail_frames_ = 0;
+                    fail_secs_ = failing && !model_.playing ? fail_secs_ + 1U : 0U;
+                    if (fail_secs_ >= 5U && auto_search_) {
+                        fail_secs_ = 0;
+                        synced_frames_ = 0;
+                        used_noted_f_ = 0;
+                        search_known(true);
+                        break;
+                    }
+                }
                 // measure the neighbours (about 70 ms each, ~1 s in all): when the serving cell gets weak (3 s), at most
                 // every 20 s (10 s when poor); during a call only when the cell is about to be lost; and every 3 min
                 // anyway (no call) to find a clearly better cell before this one fails
@@ -1497,6 +1779,8 @@ void TetraDvView::on_frame() {
                     const uint32_t mh = s->main_hz, d = mh > f ? mh - f : f - mh;
                     if (mh && d <= 3000U) { if (++synced_frames_ == 30U * 60U) note_cell(f); }
                     else synced_frames_ = 0;
+                    if (mh && mh == f) calibrate(s, f);
+                    else cal_n_ = 0, cal_sum_ = 0;
                 }
             } else {
                 synced_frames_ = 0;
@@ -1526,7 +1810,9 @@ void TetraDvView::on_frame() {
             tetra_ui_dbg[7]++;
             {
                 const int32_t span = 1000000;
-                for (uint32_t f = search_lo_; f <= search_hi_; f += 25000U) {
+                // 12.5 kHz steps: a carrier half a channel off the 25 kHz grid (band offsets +-6.25 and +-12.5 kHz) is
+                // otherwise tried 12.5 kHz away, past what the demodulator's frequency hops (+-9 kHz) reach
+                for (uint32_t f = search_lo_; f <= search_hi_; f += 12500U) {
                     const int32_t off = (int32_t)(f - shot_lo_);
                     if (off < -span) continue;
                     if (off > span) break;

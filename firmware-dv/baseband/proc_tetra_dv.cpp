@@ -19,11 +19,14 @@
 #include "message.hpp"
 #include "portapack_shared_memory.hpp"
 
+#define DV_ZERO
 #include "tetra_demod.hpp"
 #define TETRA_CYC() (*(volatile uint32_t*)0xE0001004U)
 #include "tetra_voice.hpp"
 #include "tetra_speech.hpp"
+#include "tetra_tone.hpp"
 #include "tetra_mac.hpp"
+#include "tetra_dual.hpp"
 #include "tetra_status.hpp"
 #include "dsp_fft.hpp"
 
@@ -32,6 +35,8 @@ extern "C" {
 extern int16_t tetra_lsp_cb1[256][3];
 extern int16_t tetra_lsp_cb2[512][3];
 extern int16_t tetra_lsp_cb3[512][4];
+extern uint8_t tetra_tea_ram[6][256];
+extern int16_t tetra_gain_cb[64][2];
 }
 
 // Test stages (cmake -DDV_TETRA_FLAGS=-DTETRA_DV_STAGE=n): 1 = bursts, BSCH, AACH only; 2 = + speech channel
@@ -48,12 +53,12 @@ extern int16_t tetra_lsp_cb3[512][4];
 #include <cmath>
 
 // Debug counters at a fixed symbol (read from the USB shell with read_memory; address from the .map):
-//  [0] execute calls  [1] max execute cycles  [2] executes > 1 ms  [3] max demod cycles  [4] max bit-loop cycles
-//  [5] stolen slots  [6] CRC-bad frames (not stolen)  [7] dropped voice jobs  [8] good frames  [9] max decode_job cycles
-//  [10] max decimation cycles  [11] max play+report cycles
+//  [0] execute calls  [7] dropped voice jobs
+extern "C" {
+// high pass 330 Hz, +4 dB at 1.1 kHz, -3 dB above 2.8 kHz (chosen by ear on the H2's speaker)
+float tetra_tone_eq[15] __attribute__((used)) = {0.847540f, -1.695081f, 0.847540f, -1.666292f, 0.723869f, 1.176288f, -0.907407f, 0.220910f, -0.907407f, 0.397197f, 0.897467f, 0.746392f, 0.266145f, 0.660332f, 0.249672f};
+}
 extern "C" { volatile uint32_t tetra_dv_dbg[20] __attribute__((used)); }
-static inline uint32_t cyc() { return *(volatile uint32_t*)0xE0001004U; }   // DWT->CYCCNT
-static inline void cyc_max(int i, uint32_t v) { if (v > tetra_dv_dbg[i]) tetra_dv_dbg[i] = v; }
 
 // The speech decoding (channel decoder + ACELP, a few ms per slot) runs in its own thread below the baseband
 // thread's priority, so the sample stream is never held up (a missed DMA buffer breaks the burst cadence).
@@ -62,18 +67,27 @@ static msg_t voice_thread_fn(void* arg);
 
 class TetraDvProcessor : public BasebandProcessor {
    public:
+    // the members without an initial value start at 0: here in one go (each one's own code took 1 KB of the image).
+    // The file is built with -flifetime-dse=1, or the compiler takes these zeros for unused
+    static void* operator new(size_t n) { void* p = chHeapAlloc(NULL, n); if (!p) chDbgPanic("mem"); std::memset(p, 0, n); return p; }
+    static void operator delete(void* p) { chHeapFree(p); }
     TetraDvProcessor() {
         decim_0.configure(taps_25k0_tetra_decim_0.taps);
         decim_1.configure(taps_25k0_tetra_decim_1.taps);
+        decim_1c.configure(taps_25k0_tetra_decim_1.taps);
         demod.init();
         tetra_acelp_reset(&acelp);
-        std::memset(&status, 0, sizeof(status));
         status.magic = TETRA_DV_MAGIC;
         status.lsp_cb[0] = &tetra_lsp_cb1[0][0];
         status.lsp_cb[1] = &tetra_lsp_cb2[0][0];
         status.lsp_cb[2] = &tetra_lsp_cb3[0][0];
+        status.gain_cb = &tetra_gain_cb[0][0];
+#if !TETRA_DV_NO_TEA
+        status.tea_tab = &tetra_tea_ram[0][0];
+#endif
         traffic.set_signalling(&TetraDvProcessor::on_signalling, this);
         traffic.set_defer_bsch(true);
+        traffic.set_known(gssi_of);
         mac.set_sink(&TetraDvProcessor::on_resource, this);
         mac.set_sds_sink(&TetraDvProcessor::on_sds, this);
         *(volatile uint32_t*)0xE000EDFCU |= 1U << 24;      // CoreDebug DEMCR.TRCENA
@@ -87,28 +101,36 @@ class TetraDvProcessor : public BasebandProcessor {
     }
 
     void execute(const buffer_c8_t& buffer) override {
-        const uint32_t t0 = cyc();
-        // a gap > 1 ms between two calls: a DMA buffer lost ([14]); [15]: lost although the previous call was short
-        if (last_t0) {
-            if (t0 - last_t0 > 204000U) {
-                tetra_dv_dbg[14]++;
-                if (last_dur < 112000U) tetra_dv_dbg[15]++;
-            }
-        }
-        last_t0 = t0;
-        const auto d0 = decim_0.execute(buffer, dst_buffer_0);   // 384 kHz
-        const auto ch = decim_1.execute(d0, dst_buffer_1);       // 48 kHz
-        feed_channel_stats(ch);
         // a new frequency from the cell search: start over (cadence, time, cell, call)
         if (status.retune_seq != retune_seen) {
             retune_seen = status.retune_seq;
             fft_skip = 16; fft_n = 0; fft_acc.fill(0.0f);
-            traffic.reset(status.retune_keep_cell != 0U);
+            const uint8_t want = status.dual;
+            if (want && status.retune_keep_cell && (dual || traffic.time_valid())) {
+                // the control carrier's receiver goes on as it is; the call's starts with its cadence and time (a
+                // cell's carriers have their slots together)
+                if (!dual) { demod_c = demod; traffic_c = traffic; }
+                demod = demod_c; traffic = traffic_c;
+                traffic.same_cell();
+                if (!dual) traffic_c.same_cell(true);
+                demod.retune();
+                dual = want;
+                xlat.configure(taps_25k0_tetra_decim_0.taps.data(), 768000.0f + (float)status.dual_off, (float)baseband_fs);
+            } else if (dual && status.retune_keep_cell && !want && traffic_c.time_valid()) {
+                demod = demod_c; traffic = traffic_c;        // back on the control carrier, never left
+                traffic.same_cell();
+                dual = 0;
+            } else {
+                traffic.reset(status.retune_keep_cell != 0U);
+                demod.retune();
+                dual = 0;
+            }
+            if (!status.retune_keep_cell) { cell_gen = cell_gen + 1U; std::memset(air_of, 0, sizeof(air_of)); }
             playing = 0;
-            for (auto& g : gssi_of) g = 0;
-            for (auto& g : party_of) g = 0;
-            for (auto& g : enc_of) g = 0;
-            for (auto& g : priv_of) g = 0;
+            std::memset(gssi_of, 0, sizeof(gssi_of));
+            std::memset(party_of, 0, sizeof(party_of));
+            std::memset(enc_of, 0, sizeof(enc_of));
+            std::memset(priv_of, 0, sizeof(priv_of));
             if (status.follow_um >= 4U) {
                 const uint8_t fu = status.follow_um & 63U;
                 gssi_of[fu] = status.follow_gssi;
@@ -118,32 +140,37 @@ class TetraDvProcessor : public BasebandProcessor {
             nwrk_at_retune = mac.nwrk_count();
             retune_guard = 24000U;   // 0.5 s at 48 kHz
         }
+        // two carriers: whose this block is, by the control one's timeslot
+        unsigned plan = dv::DUAL_VOICE;
+        if (dual) {
+            uint32_t tn;
+            // a copy of the call's has its signalling function: each block says whose it is (from_control)
+            dv::tetra_dual_keep(traffic_c, traffic);
+            const uint32_t pos = traffic_c.position(tn);
+            plan = dv::tetra_dual_plan(tn, pos, status.dual_ts);
+            if (plan & dv::DUAL_CONTROL) {
+                status.ctrl_blocks++;
+                from_control = true;
+                receive(traffic_c, demod_c, decim_1c, buffer, dual == 1U);
+                from_control = false;
+            } else traffic_c.skip(24);
+        }
         // the old frequency's samples and signalling still in the pipeline: its SYSINFO would send the M0 back there
         if (retune_guard) {
-            retune_guard = retune_guard > ch.count ? retune_guard - (uint32_t)ch.count : 0U;
+            retune_guard = retune_guard > CH ? retune_guard - CH : 0U;
             sysinfo_at_retune = mac.sysinfo_count();
             nwrk_at_retune = mac.nwrk_count();
         }
         if (status.fft_mode) {          // cell search: the spectrum only
             spectrum(buffer);
 #if TETRA_DV_STAGE >= 3
-            play_audio(ch.count / 2U);
+            play_audio(CH / 2U);
 #endif
-            report(ch.count);
+            report(CH);
             return;
         }
-        {
-            float pw = 0.0f;
-            for (size_t i = 0; i < ch.count; i++) pw += (float)ch.p[i].real() * ch.p[i].real() + (float)ch.p[i].imag() * ch.p[i].imag();
-            if (ch.count) power_avg += 0.2f * (pw / ch.count - power_avg);
-            status.chan_power = power_avg;
-        }
-        for (size_t i = 0; i < ch.count; i++) iq[i] = std::complex<float>(ch.p[i].real(), ch.p[i].imag());
-        const unsigned n = demod.run(iq.data(), ch.count, dibits.data());
-        for (unsigned i = 0; i < n; i++) {
-            if (traffic.push((dibits[i] >> 1) & 1U)) on_traffic();
-            if (traffic.push(dibits[i] & 1U)) on_traffic();
-        }
+        if (plan & dv::DUAL_VOICE) receive(traffic, demod, decim_1, buffer, dual == 2U);
+        else traffic.skip(24);
         {
             uint8_t a[120];
             uint32_t slot;
@@ -152,7 +179,7 @@ class TetraDvProcessor : public BasebandProcessor {
                 if (w - job_r.load(std::memory_order_acquire) < JOBS - 2U) {
                     Job& j = jobs[w % JOBS];
                     std::memcpy(j.bits, a, 120);
-                    j.kind = JOB_BSCH; j.slot = slot; j.nsig = (uint16_t)retune_seen;
+                    j.kind = JOB_BSCH; j.gen = (uint8_t)retune_seen; j.slot = slot; j.nsig = (uint16_t)retune_seen;
                     job_w.store(w + 1U, std::memory_order_release);
                     chBSemSignal(&job_sem);
                 }
@@ -168,20 +195,39 @@ class TetraDvProcessor : public BasebandProcessor {
         if (playing && !call_wanted(marker)) playing = 0;
 
 #if TETRA_DV_STAGE >= 3
-        play_audio(ch.count / 2U);
+        play_audio(CH / 2U);
 #endif
-        report(ch.count);
-        const uint32_t t4 = cyc();
+        report(CH);
         tetra_dv_dbg[0]++;
-        cyc_max(1, t4 - t0);
-        last_dur = t4 - t0;
-        if (t4 - t0 > 122000U) tetra_dv_dbg[2]++;      // > 0.6 ms: next DMA wake-up probably lost
     }
 
     void on_message(const Message* const) override {}
 
    private:
     static constexpr size_t baseband_fs = 3072000;
+    static constexpr uint32_t CH = 32U;              // samples of a block at 48 kHz
+
+    // a block on one of the carriers: channel filters, demodulator, bursts. xl: the one away from the tuned place
+    __attribute__((noinline)) void receive(dv::TetraTraffic& tr, dv::TetraDemod& dem, dsp::decimate::FIRC16xR16x32Decim8& dec,
+                                           const buffer_c8_t& buffer, bool xl) {
+        if (xl) xlat.run(reinterpret_cast<const int8_t*>(buffer.p), buffer.count, reinterpret_cast<int16_t*>(dst_0.data()));
+        else decim_0.execute(buffer, dst_buffer_0);          // 384 kHz
+        const auto ch = dec.execute(buffer_c16_t{dst_0.data(), 256, baseband_fs / 8}, dst_buffer_1);       // 48 kHz
+        float pw = 0.0f;
+        for (size_t i = 0; i < CH; i++) {
+            iq[i] = std::complex<float>(ch.p[i].real(), ch.p[i].imag());
+            pw += iq[i].real() * iq[i].real() + iq[i].imag() * iq[i].imag();
+        }
+        const bool control = from_control;
+        if (!control) {
+            feed_channel_stats(ch);
+            power_avg += 0.2f * (pw * (xl ? 4.0f / CH : 1.0f / CH) - power_avg);   // XlatDecim8: half the level
+            status.chan_power = power_avg;
+        }
+        const unsigned n = dem.run(iq.data(), CH, dibits.data());
+        for (unsigned i = 0; i < 2U * n; i++)
+            if (tr.push((dibits[i >> 1] >> (~i & 1U)) & 1U) && !control) on_traffic();
+    }
     static constexpr unsigned RING = 4096U;          // 8 kHz samples (512 ms)
     static constexpr unsigned PREFILL = 1440U;       // 180 ms
 
@@ -191,23 +237,36 @@ class TetraDvProcessor : public BasebandProcessor {
     const buffer_c16_t dst_buffer_1{dst_1.data(), dst_1.size()};
     dsp::decimate::FIRC8xR16x24FS4Decim8 decim_0{};
     dsp::decimate::FIRC16xR16x32Decim8 decim_1{};
-    dv::TetraDemod demod{};
-    dv::TetraTraffic traffic{};
-    dv::TetraMac mac{};                              // voice thread only
-    uint32_t gssi_of[64] = {};                       // usage marker -> group, from MAC-RESOURCE type 110
-    uint32_t party_of[64] = {};                      // usage marker -> who talks
-    uint8_t enc_of[64] = {};                         // usage marker -> end-to-end encrypted call (or data)
-    uint8_t air_of[64] = {};                         // usage marker -> air interface encrypted, decrypted with a key
+    dv::TetraDemod demod;
+    dv::TetraTraffic traffic;
+    // the control carrier's, while a call is followed on another one (tetra_dual.hpp)
+    // (raw memory: always copied from the other ones before use)
+    alignas(8) uint8_t demod_c_mem[sizeof(dv::TetraDemod)];
+    alignas(8) uint8_t traffic_c_mem[sizeof(dv::TetraTraffic)];
+    dv::TetraDemod& demod_c = *reinterpret_cast<dv::TetraDemod*>(demod_c_mem);
+    dv::TetraTraffic& traffic_c = *reinterpret_cast<dv::TetraTraffic*>(traffic_c_mem);
+    dsp::decimate::FIRC16xR16x32Decim8 decim_1c{};
+    dv::XlatDecim8 xlat{};
+    uint8_t dual;
+    bool from_control;                       // the block being received is the control carrier's
+    bool job_control;                        // voice thread: the signalling being read is
+    dv::TetraMac mac;                              // voice thread only
+    uint32_t gssi_of[64];                       // usage marker -> group, from MAC-RESOURCE type 110
+    uint32_t party_of[64];                      // usage marker -> who talks
+    uint8_t enc_of[64];                         // usage marker -> end-to-end encrypted call (or data)
+    uint8_t air_of[64];                         // usage marker -> air interface encrypted, decrypted with a key
     // the user's keys (from the M0's), and the one of this cell
-    tetra_key_t keys[tetra_dv_status_t::KEYS] = {};
-    uint16_t key_mcc[tetra_dv_status_t::KEYS] = {}, key_mnc[tetra_dv_status_t::KEYS] = {};
-    uint32_t keys_seen = 0;
+    tetra_key_t keys[tetra_dv_status_t::KEYS];
+    uint16_t key_mcc[tetra_dv_status_t::KEYS], key_mnc[tetra_dv_status_t::KEYS];
+    uint32_t keys_seen;
     const tetra_key_t* cell_key() {
 #if TETRA_DV_NO_TEA
         return nullptr;
 #endif
+        if (status.lsp_loaded != 1U) return nullptr;             // nor the ciphers' tables yet
         if (status.keys_seq != keys_seen) {
             keys_seen = status.keys_seq;
+            mac.forget_key();
             for (int i = 0; i < tetra_dv_status_t::KEYS; i++) {
                 uint8_t ck[10];
                 for (int b = 0; b < 10; b++) ck[b] = status.keys[i].ck[b];
@@ -221,15 +280,17 @@ class TetraDvProcessor : public BasebandProcessor {
             if (keys[i].alg != TETRA_TEA_NONE && key_mcc[i] == status.mcc && key_mnc[i] == status.mnc) return &keys[i];
         return nullptr;
     }
-    uint8_t priv_of[64] = {};                        // usage marker -> private call: priv_a calls priv_b
-    uint32_t priv_a[64] = {}, priv_b[64] = {};
+    uint8_t priv_of[64];                        // usage marker -> private call: priv_a calls priv_b
+    uint32_t priv_a[64], priv_b[64];
     struct PendingPriv { uint16_t call_id; uint32_t called, calling; uint8_t data; };
-    PendingPriv pend[4] = {};
-    uint32_t pend_w = 0;
-    uint32_t retune_seen = 0;
-    uint32_t last_t0 = 0, last_dur = 0;
-    uint32_t sysinfo_at_retune = 0, nwrk_at_retune = 0, retune_guard = 0;
-    float power_avg = 0.0f;
+    PendingPriv pend[4];
+    uint32_t pend_w;
+    uint32_t retune_seen;
+    volatile uint8_t cell_gen;                   // changes with each change of cell
+    uint8_t cell_seen, gen_seen;             // voice thread: the ones the signalling decoder is at
+    uint32_t both_stolen_at;                     // voice thread: the slot whose two halves were signalling
+    uint32_t sysinfo_at_retune, nwrk_at_retune, retune_guard;
+    float power_avg;
 
     // the groups chosen on the M0 (none = any clear call)
     uint32_t filter_at(int i) const { return i < 8 ? status.filter_gssi[i] : status.filter_more[i - 8]; }
@@ -262,41 +323,42 @@ class TetraDvProcessor : public BasebandProcessor {
     std::array<std::complex<float>, 64> iq{};
     std::array<uint8_t, 32> dibits{};
 
-    tetra_acelp_state acelp{};
-    uint32_t bad_run = 0;                            // consecutive bad speech frames (voice thread)
-    uint32_t last_voice_burst = 0;                   // when the last speech timeslot came (burst count)
-    bool good_seen = false, in_speech = false;       // a good frame since the decoder started afresh; a bad run in speech
-    uint8_t playing = 0, marker = 0, call_tn = 0;
-    uint32_t last_call_burst = 0;
-    uint8_t markers[8] = {};
-    uint32_t marker_seen[8] = {};
+    tetra_acelp_state acelp;
+    dv::SpeechTone tone;
+    uint32_t bad_run;                            // consecutive bad speech frames (voice thread)
+    uint32_t last_voice_burst;                   // when the last speech timeslot came (burst count)
+    bool good_seen, in_speech;       // a good frame since the decoder started afresh; a bad run in speech
+    uint8_t playing, marker, call_tn;
+    uint32_t last_call_burst;
+    uint8_t markers[8];
+    uint32_t marker_seen[8];
 
-    int16_t ring[RING] = {};
+    int16_t ring[RING];
     std::atomic<unsigned> ring_r{0}, ring_w{0};
     std::atomic<bool> ring_reset_request{false};
-    unsigned phase3 = 0;
+    unsigned phase3;
 
     enum : uint8_t { JOB_VOICE = 0, JOB_SIG = 1, JOB_BSCH = 2 };
-    struct Job { uint8_t bits[432]; uint8_t kind; bool stolen; bool reset; uint16_t nsig; uint8_t tn, fn, mn, half; uint32_t slot; };
+    struct Job { uint8_t bits[432]; uint8_t kind; bool stolen; bool reset; bool control; uint8_t gen; uint16_t nsig; uint8_t tn, fn, mn, half; uint32_t slot; };
     // the BSCH check decoded by the voice thread, applied by the baseband thread
     dv::TetraTraffic::BschInfo bsch_res{};
-    uint32_t bsch_res_slot = 0, bsch_res_retune = 0;
+    uint32_t bsch_res_slot, bsch_res_retune;
     std::atomic<bool> bsch_res_ready{false};
-    uint16_t bsch_surv[80] = {};
+    uint16_t bsch_surv[80];
     static constexpr uint32_t JOBS = 8;
-    Job jobs[JOBS] = {};
+    Job jobs[JOBS];
     std::atomic<uint32_t> job_r{0}, job_w{0};
     BinarySemaphore job_sem{};
-    bool started = false;
-    int16_t hold = 0;
-    uint16_t peak = 0;
+    bool started;
+    int16_t hold;
+    uint16_t peak;
 
     AudioOutput audio_output{};
     std::array<int16_t, 32> audio24{};
 
-    tetra_dv_status_t status{};
-    uint32_t since_report = 0;
-    uint32_t dropped_slots = 0;
+    tetra_dv_status_t status;
+    uint32_t since_report;
+    uint32_t dropped_slots;
 
     unsigned ring_fill() const { return (ring_w.load(std::memory_order_acquire) - ring_r.load(std::memory_order_relaxed)) & (RING - 1U); }
 
@@ -319,7 +381,12 @@ class TetraDvProcessor : public BasebandProcessor {
         // keep two places free for voice
         if (w - self->job_r.load(std::memory_order_acquire) >= JOBS - 2U) { self->status.sig_dropped++; return false; }
         Job& j = self->jobs[w % JOBS];
-        std::memcpy(j.bits, t5, n);
+        // a stolen slot: its second half too, in case the first says it is also signalling
+        const dv::TetraTraffic& tr = self->from_control ? self->traffic_c : self->traffic;
+        j.control = self->from_control;
+        j.stolen = tr.in_stch();
+        std::memcpy(j.bits, t5, j.stolen ? 432U : n);
+        j.slot = tr.bursts(); j.gen = (uint8_t)self->retune_seen;
         j.kind = JOB_SIG; j.nsig = (uint16_t)n; j.tn = tn; j.fn = fn; j.mn = mn; j.half = half;
         self->job_w.store(w + 1U, std::memory_order_release);
         chBSemSignal(&self->job_sem);
@@ -330,6 +397,22 @@ class TetraDvProcessor : public BasebandProcessor {
     // D-SETUP: the call's group, calling party and encryption; D-TX-GRANTED: who talks now
     static void on_resource(void* ctx, const dv::TetraResource& r) {
         auto* self = static_cast<TetraDvProcessor*>(ctx);
+        // while a call is followed on another carrier, the control one's: only the group calls it announces, for the M0.
+        // Its usage markers are not this carrier's
+        if (self->job_control) {
+            const bool data = (r.basic_service >> 5) != 0U;
+            if (r.cmce == dv::CMCE_D_SETUP && r.addr_type == 6U && r.has_alloc && !r.alloc_unread && (r.up_down & 1U) && r.timeslots &&
+                ((r.basic_service >> 2) & 3U) != 0U && (r.enc_mode == 0U || r.air_dec)) {
+                self->status.alloc_hz = self->mac.carrier_hz(r.carrier);
+                self->status.alloc_gssi = r.ssi;
+                self->status.alloc_um = r.usage_marker;
+                self->status.alloc_ts = r.timeslots;
+                self->status.alloc_enc = ((r.basic_service & 0x10U) || data) ? 1U : 0U;
+                self->status.alloc_priv = 0; self->status.alloc_a = 0;
+                self->status.alloc_seq++;
+            }
+            return;
+        }
         // air interface encryption: the address stays clear; without the key such a call's speech cannot be decoded
         // (not played, shown as encrypted). With it (decrypted, air_dec) it is read as a clear one and its speech
         // decrypted. A usage marker's traffic is encrypted as its last MAC-RESOURCE (EN 300 392-7 6.7.1.3)
@@ -392,7 +475,7 @@ class TetraDvProcessor : public BasebandProcessor {
             self->status.alloc_gssi = self->gssi_of[u] ? self->gssi_of[u] : r.ssi;
             self->status.alloc_um = r.usage_marker;
             self->status.alloc_ts = r.timeslots;
-            self->status.alloc_enc = (setup && ((r.basic_service & 0x10U) || data)) ? 1U : self->enc_of[r.usage_marker];
+            self->status.alloc_enc = setup ? (((r.basic_service & 0x10U) || data) ? 1U : 0U) : self->enc_of[r.usage_marker];
             self->status.alloc_priv = self->priv_of[u];
             self->status.alloc_a = self->priv_of[u] ? self->priv_a[u] : 0U;
             if (self->priv_of[u]) self->status.alloc_gssi = self->priv_b[u];
@@ -440,7 +523,7 @@ class TetraDvProcessor : public BasebandProcessor {
         if (w - job_r.load(std::memory_order_acquire) >= JOBS) { dropped_slots++; tetra_dv_dbg[7]++; return; }
         Job& j = jobs[w % JOBS];
         std::memcpy(j.bits, traffic.traffic(), 432);
-        j.kind = JOB_VOICE;
+        j.kind = JOB_VOICE; j.control = false; j.gen = (uint8_t)retune_seen;
         j.stolen = traffic.stolen();
         j.tn = traffic.traffic_tn(); j.fn = traffic.traffic_fn(); j.mn = traffic.traffic_mn();
         j.nsig = air_of[m & 63U];                    // its speech is to be decrypted
@@ -453,6 +536,7 @@ class TetraDvProcessor : public BasebandProcessor {
 
     // voice thread: one slot -> two speech frames -> 480 samples into the 8 kHz ring
     void decode_job(const Job& j) {
+        if (j.gen != (uint8_t)status.retune_seq) return;     // of the frequency before: not this cell's calls
         if (j.kind == JOB_BSCH) {
             if (bsch_res_ready.load(std::memory_order_acquire)) return;
             if (!dv::TetraTraffic::decode_bsch(j.bits, bsch_surv, bsch_res)) return;
@@ -461,10 +545,18 @@ class TetraDvProcessor : public BasebandProcessor {
             bsch_res_ready.store(true, std::memory_order_release);
             return;
         }
-        mac.set_key(cell_key(), status.colour_code, status.rx_hz);
+        if (j.gen != gen_seen) {
+            const uint8_t c = cell_gen;
+            mac.retuned(c != cell_seen);
+            gen_seen = j.gen; cell_seen = c;
+        }
+        job_control = j.control;
+        mac.set_key(cell_key(), status.colour_code, j.control ? status.dual_ctrl_hz : status.rx_hz);
         if (j.kind == JOB_SIG) {
-            if (j.nsig == 432U) mac.block(j.bits, 432, j.tn, j.fn, j.mn, j.half);
-            else mac.block(j.bits, 216, j.tn, j.fn, j.mn, j.half);
+            if (mac.block(j.bits, j.nsig, j.tn, j.fn, j.mn, j.half) && j.stolen && mac.second_half_stolen()) {
+                both_stolen_at = j.slot;
+                mac.block(j.bits + 216, 216, j.tn, j.fn, j.mn, 1);
+            }
             status.sig_good = mac.crc_good();
             status.sig_bad = mac.crc_bad();
             status.decrypted = mac.decrypted();
@@ -479,10 +571,13 @@ class TetraDvProcessor : public BasebandProcessor {
             bad_run = 0;
             good_seen = false;
             tetra_acelp_reset(&acelp);
+            tone.talker();
         }
         last_voice_burst = j.slot;
         uint8_t frames[274], bfi[2];
         dv::tetra_speech_decode(j.bits, j.stolen, frames, bfi);
+        // both halves signalling: no speech there (its 4-bit CRC let one in 16 through, a burst of noise)
+        if (j.stolen && j.slot == both_stolen_at) bfi[1] = 1;
         // air interface encryption: the speech frames' bits with the timeslot's key stream (as M17Forge's
         // tetra_speech_decrypt: frame f from key stream bit 137 f, a stolen slot's second frame from bit 216)
         if (j.nsig) {
@@ -498,9 +593,6 @@ class TetraDvProcessor : public BasebandProcessor {
         }
         status.bad_frames += bfi[0] + bfi[1];
         status.good_frames += 2 - bfi[0] - bfi[1];
-        if (j.stolen) tetra_dv_dbg[5]++;
-        tetra_dv_dbg[6] += bfi[1] + (j.stolen ? 0 : bfi[0]);
-        tetra_dv_dbg[8] += 2 - bfi[0] - bfi[1];
 #if TETRA_DV_STAGE >= 3
         // One bad frame is carried over at half the level and the rest are silent: the network sends runs of them
         // where nobody's speech reaches it (start of an over, the talker's uplink lost), and two carried over are heard
@@ -530,10 +622,8 @@ class TetraDvProcessor : public BasebandProcessor {
                 const unsigned sh = alone ? (bad_run <= 2U ? 0U : bad_run <= 4U ? bad_run - 2U : 16U) : (bad_run == 1U ? 1U : 16U);
                 for (int k = 0; sh && k < 240; k++) pcm[k] = (int16_t)(sh >= 16U ? 0 : pcm[k] >> sh);
             }
+            tone.run(pcm);                                    // for the small speaker, every talker as loud
             for (int k = 0; k < 240; k++) {
-                // the ACELP output peaks around -24 dBFS: x2 (+6 dB; x4 saturated on the device), saturated
-                int32_t v = (int32_t)pcm[k] * 2;
-                pcm[k] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
                 const unsigned w = ring_w.load(std::memory_order_relaxed);
                 if (((w - ring_r.load(std::memory_order_acquire)) & (RING - 1U)) < RING - 1U) {
                     ring[w] = pcm[k];
@@ -565,7 +655,7 @@ class TetraDvProcessor : public BasebandProcessor {
     static constexpr float interp_h[24] = {-0.001219f, -0.001940f, 0.004531f, 0.019322f, 0.024417f, -0.008898f,
         -0.079751f, -0.122373f, -0.032926f, 0.236878f, 0.599782f, 0.862174f, 0.862174f, 0.599782f, 0.236878f,
         -0.032926f, -0.122373f, -0.079751f, -0.008898f, 0.024417f, 0.019322f, 0.004531f, -0.001940f, -0.001219f};
-    float interp_x[8] = {};
+    float interp_x[8];
 
     void play_audio(unsigned n) {
         if (ring_reset_request.exchange(false)) {        // new call: drop what is left of the previous one
@@ -597,7 +687,7 @@ class TetraDvProcessor : public BasebandProcessor {
     std::array<std::complex<float>, 256> fft_buf{};
     std::array<float, 256> fft_acc{};
     std::array<float, 256> hann{};
-    uint32_t fft_skip = 16, fft_n = 0;
+    uint32_t fft_skip = 16, fft_n;
     void spectrum(const buffer_c8_t& b) {
         if (fft_skip) { fft_skip--; return; }
         if (b.count < 256) return;
@@ -632,15 +722,12 @@ class TetraDvProcessor : public BasebandProcessor {
         since_report += samples48;
         if (since_report < 48000U / 5U) return;
         since_report = 0;
-        status.seq++;
         status.afc_hz = (int32_t)demod.offset_hz();
         status.locked = demod.locked();
-        status.phase_err_deg = (uint8_t)demod.phase_error_deg();
         status.time_valid = traffic.time_valid();
-        status.tn = traffic.tn(); status.fn = traffic.fn(); status.mn = traffic.mn();
         status.mcc = traffic.mcc(); status.mnc = traffic.mnc(); status.colour_code = traffic.colour_code();
         status.playing = playing; status.usage_marker = playing ? marker : 0; status.call_tn = call_tn;
-        status.bursts = traffic.bursts(); status.bsch = traffic.bsch_count(); status.traffic_slots = traffic.traffic_slots();
+        status.bursts = traffic.bursts(); status.bsch = traffic.bsch_count();
         status.audio_level = peak; peak = 0;
         const uint32_t now = traffic.bursts();
         for (int i = 0; i < 8; i++) {
@@ -657,6 +744,7 @@ class TetraDvProcessor : public BasebandProcessor {
         status.cell_hyper_cck = mac.hyper_or_cck(); status.cell_subclass = mac.subscriber_class();
         status.cell_opt_val = mac.opt_value();
         status.resel = (uint16_t)mac.reselect_params();
+        status.net_time = mac.net_time(); status.net_zone = mac.net_zone();
         for (unsigned t = 0; t < 4; t++) {
             const uint8_t st = traffic.slot_state(t + 1U);
             status.slot_state[t] = st;

@@ -501,6 +501,24 @@ class TetraDvView : public View {
     // cell search
     enum class Search : uint8_t { Track, Power, Verify, Neigh, Follow };
     Search search_{Search::Track};
+    // a call followed on another carrier (a: the caller, a private one), and one that waits for it to end
+    struct Followed { uint32_t hz, gssi, a; uint8_t um, ts; };
+    Followed next_{};
+    uint32_t next_frames_{0}, follow_rx_{0};
+    void follow_to(const Followed& c);
+    void retune(uint32_t f);
+    // the cell lost: the neighbours measured (Search::Neigh), then tried by level
+    bool lost_{false};
+    void cell_lost();
+    // /TETRA/viaje.txt: cells lost, measured and taken, and the signal as it goes (to look at after a drive)
+    uint32_t trip_from_{0}, trip_lost_at_{0}, trip_at_{0};
+    int16_t trip_db10_{0};
+    void trip(const std::string& what);
+    void trip_track();
+    // the clock set by the network's time, once two broadcasts agree
+    uint32_t net_seen_{0};
+    int32_t net_diff_{0x7FFFFFFF};
+    void network_clock();
     uint32_t frames_no_cell_{0};
     uint32_t scan_f_{0};
     int wait_{0};
@@ -521,6 +539,18 @@ class TetraDvView : public View {
     // a cell whose bursts still come but whose signalling fails (CRC): seconds in a row, counters at the last second
     uint32_t fail_frames_{0}, fail_secs_{0}, sig_good_at_{0}, sig_bad_at_{0};
     float serving_p_{0};
+    // a carrier is worth its level only when its quality agrees: a strong one with interference counts as the weak one
+    // that would sound the same. The lowest power measured is taken as the noise; the bad ones are remembered 20 min
+    float floor_p_{0}, q_avg_{0};
+    uint32_t q_from_{0}, q_frames_{0};
+    struct Poor { uint32_t hz, at; float p, worth; };
+    Poor poor_[6]{};
+    float worth_of(uint32_t hz, float p) const;
+    float judge(uint32_t hz, float p);
+    void note_poor(uint32_t hz, float p, float worth);
+    // the call being played has speech (its frames' CRC): one without any for 3 s holds neither the cell nor the screen
+    uint32_t voice_good_{0}, voice_bad_{0}, voice_frames_{0}, voice_quiet_{0xFFFF};
+    bool talking() const { return model_.playing && voice_quiet_ < 6U; }
     bool sweep_after_verify_{false};
     // trunking: following a group call on another carrier of the cell
     uint32_t alloc_seen_{0}, control_f_{0}, follow_frames_{0}, follow_alive_{0};

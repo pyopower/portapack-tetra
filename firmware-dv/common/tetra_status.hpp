@@ -111,4 +111,17 @@ struct tetra_dv_status_t {
     uint8_t key_state;             // M4 -> M0: 0 no key for this cell, 1 decrypting, 2 the key looks wrong
     uint32_t decrypted;            // signalling PDUs decrypted
     uint32_t dec_slots;            // speech timeslots decrypted
+    int16_t* gain_cb;              // the ACELP gain codebook (256 bytes), with lsp_cb too
+    uint8_t* tea_tab;              // the ciphers' tables (tetra_tea_tables.h, 1536 bytes): the M0 copies them with lsp_cb
+
+    // the call's carrier and the control one at once (tetra_dual.hpp), M0 -> M4, read at the next retune (with
+    // retune_keep_cell). dual 0: one carrier, the tuned one. 1: the call on the tuned carrier, the control one at
+    // dual_off Hz from it. 2: the control one tuned, the call at dual_off. While it is on, alloc_* are the
+    // allocations the control carrier announces (group calls)
+    volatile uint8_t dual;
+    volatile uint8_t dual_ts;      // the call's timeslots, as alloc_ts
+    volatile int32_t dual_off;
+    volatile uint32_t dual_ctrl_hz;    // the control carrier's frequency (rx_hz: the call's)
+    uint32_t ctrl_blocks;          // sample blocks received on the control carrier
+    uint32_t net_time, net_zone;   // the last network time broadcast (tetra_nettime.hpp), when the network sends it
 };

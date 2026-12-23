@@ -28,9 +28,12 @@ HackRF One (LPC4320) + PortaPack H2/H2+:
 | `common/tetra_voice.hpp` | Ráfagas y entrenamientos, BSCH (TN/FN/MN y célula), AACH, canales de tráfico TCH/S y robo de trama. |
 | `common/tetra_speech.hpp` | Decodificador de canal de voz (desentrelazado, Viterbi, CRC), con los mismos resultados que el código de referencia de ETSI. |
 | `common/tetra_mac.hpp` | Señalización: SCH/F, SCH/HD, STCH → MAC-RESOURCE → LLC/MLE/CMCE (D-SETUP, D-CONNECT, D-TX-GRANTED, D-RELEASE…), SYSINFO, vecinas (D-NWRK-BROADCAST), SDS y posiciones LIP. Marcador de uso → GSSI para filtrar por grupo. |
+| `common/tetra_dual.hpp` | Control y voz a la vez: un receptor alterna por ranura entre la portadora de la llamada y la de control (TN1). |
+| `common/tetra_tone.hpp` | Ecualización para el altavoz, nivel automático por interlocutor y limitador. |
+| `common/tetra_nettime.hpp` | Hora de la red (D-NWRK-BROADCAST) → fecha y hora local (la usa el M0). |
 | `baseband/proc_tetra_dv.cpp` | Une lo anterior: hilo de banda base (demodulador, BSCH) y hilo de voz (señalización, decodificación de canal, ACELP de mbelib-neo, interpolación a 24 kHz). Publica el estado en `common/tetra_status.hpp`. |
 
-Las llamadas cifradas se detectan, se señalan con un candado y no se reproducen.
+Las llamadas cifradas se detectan y se señalan con un candado; sin la clave del usuario no se reproducen.
 
 ### Modo directo (DMO, EN 300 396)
 
@@ -63,6 +66,8 @@ Las llamadas cifradas se detectan, se señalan con un candado y no se reproducen
 | `/TETRA/grupos.txt` | Nombres de grupo, `GSSI=nombre` por línea. |
 | `/TETRA/celulas.txt` | Nombres por zona de localización, `LA=nombre` por línea. |
 | `/TETRA/sds.txt`, `posiciones.txt`, `privadas.txt` | Registro de SDS, posiciones LIP y llamadas privadas (rotan a `.old`). |
+| `/TETRA/viaje.txt` | Registro de señal, células y llamadas. |
+| `/TETRA/claves.txt` | Claves TEA del usuario. |
 | `/OSM/z/x/y.bmp` | Teselas del mapa (BMP de 16 bits), generadas con `tools/render_tiles.py` desde datos de OpenStreetMap (Geofabrik). |
 
 ## Herramientas
@@ -70,6 +75,7 @@ Las llamadas cifradas se detectan, se señalan con un candado y no se reproducen
 - `tools/ppsd.py`: consola USB de Mayhem (`get`, `put`, órdenes). Subir en trozos de 64 B y no tocar la SD desde el
   aparato mientras se escribe por USB.
 - `tools/dbg_read.py`, `tetra_status_find.py`, `tetra_status_log.py`: leer contadores y el estado del M4 por la consola.
+- `tools/check_m4_images.py`: comprueba que las imágenes del M4 caben al descomprimirse (lo llama la compilación).
 - `tools/tetra_lsp_bin.py`: genera las tablas LSP del ACELP desde mbelib-neo.
 - `tools/tetra/pi4dqpsk_file.py` y `tools/tetra-kit/`: demodular capturas del HackRF con la cadena de tetra-kit y
   parche de robo de trama para tetra-kit y TetraLab.

@@ -14,6 +14,12 @@
 #define TETRA_CYC() 0U
 #endif
 
+// Members that start at 0. In the firmware the objects are in memory already cleared (proc_tetra_dv.cpp, operator new):
+// it defines this empty, as each one's own code took 1 KB of the M4's image
+#ifndef DV_ZERO
+#define DV_ZERO = {}
+#endif
+
 namespace dv {
 
 // EN 300 392-2 8.2.5: scrambling sequence from the 30-bit cell code (MCC, MNC, colour code), x^32 + ... + 1
@@ -35,27 +41,29 @@ inline void tetra_descramble(uint8_t* bits, unsigned n, uint32_t code)
   }
 }
 
-// Reed-Muller (30,14) by majority logic (tetra-kit reedMuller3014Decode): for each information bit, the received
-// bit and four parity checks over bits 14..29 (bit k of the mask = bit 14 + k). Returns the 14 bits, MSB first.
+// Shortened Reed-Muller (30,14), systematic, minimum distance 8 (EN 300 392-2 8.2.3.2): the only codeword within 3 bits
+// of the received ones, its 14 information bits MSB first; TETRA_RM_BAD when there is none (7 % of random words have
+// one). Bit k of a parity word = received bit 14 + k. (The majority logic used before took one single error in five wrong)
+enum : uint16_t { TETRA_RM_BAD = 0xFFFF };
 inline uint16_t tetra_rm3014_decode(const uint8_t* b)
 {
-  static const uint16_t M[14][4] = {
-    {0x0474, 0x01B3, 0x031E, 0x06D9}, {0x0519, 0x0273, 0x00DE, 0x07B4}, {0x0692, 0x0355, 0x01F8, 0x043F},
-    {0x39C0, 0x3C07, 0x3EAA, 0x3B6D}, {0x5C19, 0x5EB4, 0x5B73, 0x59DE}, {0x6B40, 0x6C2A, 0x6E87, 0x69ED},
-    {0x7434, 0x7699, 0x71F3, 0x735E}, {0xF952, 0xFC95, 0xFE38, 0xFBFF}, {0x9906, 0x9CC1, 0x9E6C, 0x9BAB},
-    {0xA885, 0xAA28, 0xAD42, 0xAFEF}, {0xB043, 0xB584, 0xB729, 0xB2EE}, {0xC922, 0xCE48, 0xCCE5, 0xCB8F},
-    {0xD690, 0xD43D, 0xD357, 0xD1FA}, {0xE04A, 0xE720, 0xE58D, 0xE2E7}};
-  uint16_t p = 0;
-  for (int k = 0; k < 16; k++) p |= (uint16_t)((b[14 + k] & 1U) << k);
-  uint16_t out = 0;
-  for (int i = 0; i < 14; i++) {
-    int votes = b[i] & 1;
-    for (int j = 0; j < 4; j++) votes += fast_popcount32(p & M[i][j]) & 1;
-    out = (uint16_t)((out << 1) | (votes >= 3 ? 1U : 0U));
+  static const uint16_t G[14] = {0x06D9, 0x07B4, 0x043F, 0x3C07, 0x5C19, 0x6C2A, 0x7434,
+                                 0xFBFF, 0x9CC1, 0xAD42, 0xB584, 0xCE48, 0xD690, 0xE720};
+  uint32_t s = 0, info = 0;
+  for (int k = 0; k < 16; k++) s |= (uint32_t)(b[14 + k] & 1U) << k;
+  for (int i = 0; i < 14; i++) { info = info << 1 | (b[i] & 1U); if (b[i] & 1U) s ^= G[i]; }
+  if (fast_popcount32(s) <= 3U) return (uint16_t)info;     // the information bits right
+  for (int i = 0; i < 14; i++) {                           // one, two or three of them wrong
+    const uint32_t si = s ^ G[i], fi = info ^ (0x2000U >> i);
+    if (fast_popcount32(si) <= 2U) return (uint16_t)fi;
+    for (int j = i + 1; j < 14; j++) {
+      const uint32_t sj = si ^ G[j], fj = fi ^ (0x2000U >> j);
+      if (fast_popcount32(sj) <= 1U) return (uint16_t)fj;
+      for (int k = j + 1; k < 14; k++) if (sj == G[k]) return (uint16_t)(fj ^ (0x2000U >> k));
+    }
   }
-  return out;
+  return TETRA_RM_BAD;
 }
-
 
 // CRC-16-CCITT over n bits followed by their 16 CRC bits (EN 300 392-2 8.2.3.3): true when they match
 inline bool tetra_crc16_ok(const uint8_t* b, unsigned n_with_crc)
@@ -145,20 +153,22 @@ public:
     const uint64_t t38 = m_sr & 0x3FFFFFFFFFULL;
     const unsigned en = fast_popcount32(t22 ^ N_TRAIN), ep = fast_popcount32(t22 ^ P_TRAIN);
     const unsigned ey = fast_popcount64(t38 ^ Y_TRAIN);
-    // in sync: accept the expected position with a few errors; otherwise only near-perfect matches
     const unsigned tol = 3U;
     uint8_t type = BURST_NONE;
     uint32_t start = 0;
-    // at the expected position a few errors are accepted; anywhere else only a near-perfect match, which also
-    // re-synchronises at once (a dropped sample block shifts the cadence)
+    // at the expected position a few errors are accepted; anywhere else only a near-perfect match, and for the 22-bit
+    // ones only when not in sync or after a missed burst (a dropped sample block shifts the cadence): speech looks like
+    // them some 20 times a minute, and each one lost a slot and put the time one slot ahead
+    const bool search = !m_synced || (m_missed > 0U && m_patience == PATIENCE) || (m_since + 4U >= m_expect_n && m_since <= m_expect_n + 2U);
     const bool at_y = m_synced && m_since == m_expect_y, at_n = m_synced && m_since == m_expect_n;
     if (ey <= (at_y ? 5U : 2U)) { type = BURST_SB; start = m_w - 252U; }
-    else if (en <= (at_n ? tol : 1U)) { type = BURST_NDB; start = m_w - 266U; }
-    else if (ep <= (at_n ? tol : 1U)) { type = BURST_NDB_SF; start = m_w - 266U; }
+    else if (at_n ? en <= tol : search && en <= 1U) { type = BURST_NDB; start = m_w - 266U; }
+    else if (at_n ? ep <= tol : search && ep <= 1U) { type = BURST_NDB_SF; start = m_w - 266U; }
     // a re-synchronisation (dropped sample block, a few bits) keeps the slot count: the slots in between were
     // counted by the missed-burst steps below, and the BSCH is checked again every 64 sync bursts
 
     if (type != BURST_NONE) {
+      if (type == BURST_SB ? !at_y : !at_n) m_sb_count = 0;   // off the cadence: the time checked at the next BSCH
       m_synced = true;
       m_missed = 0;
       // next burst: training at the same offset 510 bits later
@@ -176,11 +186,11 @@ public:
       // expected burst not seen: keep the cadence for a few slots (fades), then search freely
       m_since -= 510U;
       advance_time();
-      if (++m_missed > 2U) { m_synced = false; m_time_valid = false; }
+      if (++m_missed > m_patience) { m_synced = false; m_time_valid = false; }
     }
 
-    // a burst is complete 510 bits after its start
-    if (m_have_pending && m_w - m_pending >= 510U) {
+    // a burst's last block ends 498 bits after its start
+    if (m_have_pending && m_w - m_pending >= 498U) {
       m_have_pending = false;
       const bool r = process(m_pending, m_pending_type);
       return r;
@@ -188,11 +198,42 @@ public:
     return false;
   }
 
+  // n bits of the stream not demodulated (the receiver was on another carrier): the cadence and the time go on
+  void skip(uint32_t n)
+  {
+    m_w += n; m_since += n; m_sr = 0; m_have_pending = false;
+    if (m_synced && m_since > m_expect_n + 2U && m_since > m_expect_y + 2U) { m_since -= 510U; m_bursts++; advance_time(); }
+  }
+  // where the stream is: bits since the start of a slot (0..509), and that slot's number 1..4; 0 = not known
+  uint32_t position(uint32_t& tn) const
+  {
+    if (!m_synced || !m_time_valid) { tn = 0; return 0; }
+    uint32_t p = 776U - m_expect_n + m_since;            // from the start of the last burst seen
+    tn = m_tn;
+    if (p >= 510U) { p -= 510U; tn = (tn & 3U) + 1U; }
+    return p;
+  }
+  // to another carrier of the same cell, whose slots go together: the cadence and the time kept, checked at its next BSCH
+  // steady: it is heard in one timeslot only (the control carrier's TN1, tetra_dual.hpp): through 2 s without a burst
+  // the cadence is kept, and looked for nowhere else
+  void same_cell(bool steady = false)
+  {
+    m_have_pending = false; m_missed = 0; m_sb_count = 0; m_bsch_req = false;
+    m_patience = steady ? 36U : PATIENCE;
+    forget_markers();
+  }
+  // the usage markers and what each timeslot carries are of one carrier
+  void forget_markers()
+  {
+    std::memset(m_conf, 0, sizeof(m_conf)); std::memset(m_cand, 0, sizeof(m_cand)); std::memset(m_slot, 0, sizeof(m_slot));
+  }
+
   // new frequency: forget the burst cadence, the time and the cell (its scrambling code comes from the next BSCH)
   void reset(bool keep_cell = false)
   {
     m_synced = false; m_time_valid = false; m_have_pending = false;
     m_missed = 0; m_sb_count = 0; m_bsch_req = false;
+    forget_markers();
     if (!keep_cell) { m_cell = false; m_mcc = m_mnc = m_cc = 0; }   // another carrier of the same cell: same code
   }
 
@@ -207,6 +248,7 @@ public:
   uint32_t bsch_count() const { return m_bsch; }
   uint32_t prof_sb = 0, prof_nb = 0, prof_sb_slow = 0, prof_nb_slow = 0;   // slow: > 0.3 ms   // max cycles processing a sync / normal burst (with TETRA_CYC)
   bool time_valid() const { return m_time_valid; }
+  uint32_t missed() const { return m_missed; }         // bursts in a row not seen where expected
   unsigned tn() const { return m_tn; }
   unsigned fn() const { return m_fn; }
   unsigned mn() const { return m_mn; }
@@ -221,9 +263,15 @@ public:
   // STCH it returns whether the second half slot is stolen too (dv::TetraMac::second_half_stolen)
   // half: 1 for a second half slot (where its key stream starts, for encrypted signalling)
   typedef bool (*SigFn)(void* ctx, const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn, uint8_t half);
+  // the group of each of the 64 usage markers, 0 = not announced (marker_ok)
+  void set_known(const uint32_t* groups) { m_known = groups; }
   void set_signalling(SigFn f, void* ctx) { m_sig = f; m_sig_ctx = ctx; }
+  // inside that function: the block is the first half of a stolen traffic slot, and the second half follows it (t5 + 216)
+  bool in_stch() const { return m_in_stch; }
 
 private:
+  static constexpr uint8_t PATIENCE = 2U;   // bursts missed in a row before the cadence is given up
+  uint8_t m_patience = PATIENCE;
   static constexpr uint32_t HIST = 1024U;   // power of two, > 510 + 266
   static constexpr uint32_t N_TRAIN = 0x343A74U, P_TRAIN = 0x1E90DEU;
   static constexpr uint64_t Y_TRAIN = 0x30673A7067ULL;
@@ -272,8 +320,15 @@ private:
     m_tn = r.tn; m_fn = r.fn; m_mn = r.mn;
     m_time_valid = true;
     m_bsch++;
-    if (!m_cell) set_cell(r.mcc, r.mnc, r.cc);
+    note_cell(r);
     m_mcc = r.mcc; m_mnc = r.mnc; m_cc = r.cc; m_sys = (uint8_t)r.sys;
+  }
+  // the scrambling code of the cell heard: on the move another cell may come in on the same frequency
+  void note_cell(const BschInfo& r)
+  {
+    if (m_cell && r.cc == m_cc && r.mnc == m_mnc && r.mcc == m_mcc) return;
+    set_cell(r.mcc, r.mnc, r.cc);
+    m_mcc = r.mcc; m_mnc = r.mnc; m_cc = r.cc;
   }
 
  public:
@@ -292,6 +347,7 @@ private:
   void apply_bsch(uint32_t expected, const BschInfo& r)
   {
     m_bsch++;
+    note_cell(r);
     if (!m_time_valid) return;
     const uint32_t N = 60U * 18U * 4U;
     const uint32_t delta = (slot_index(r.tn, r.fn, r.mn) + N - expected) % N;
@@ -331,20 +387,26 @@ private:
     uint8_t bbk[30];
     for (unsigned i = 0; i < 14; i++) bbk[i] = bit_at(start + 230U + i) ^ m_seq[i];
     for (unsigned i = 0; i < 16; i++) bbk[14 + i] = bit_at(start + 266U + i) ^ m_seq[14 + i];
-    m_aach = tetra_rm3014_decode(bbk);
-    const unsigned header = m_aach >> 12, field1 = (m_aach >> 6) & 0x3FU;
-    // what each timeslot carries (AACH): 2 common control, 0 unallocated, 1 assigned control, >= 4 traffic (marker)
-    if (m_time_valid && m_pending_fn != 18U && m_pending_tn >= 1U && m_pending_tn <= 4U) {   // frame 18: control only
-      m_slot[m_pending_tn - 1U] = (uint8_t)(header == 0U ? 2U : field1);
-      m_slot_at[m_pending_tn - 1U] = m_bursts;
+    const uint16_t aach = tetra_rm3014_decode(bbk);
+    const bool good = aach != TETRA_RM_BAD;
+    unsigned header = 0, field1 = 0;                        // not readable: as signalling, which has its own CRC
+    const bool timed = m_time_valid && m_pending_tn >= 1U && m_pending_tn <= 4U;
+    if (good) {
+      m_aach = aach;
+      header = aach >> 12; field1 = (aach >> 6) & 0x3FU;
+      // what each timeslot carries (AACH): 2 common control, 0 unallocated, 1 assigned control, >= 4 traffic (marker)
+      if (timed && m_pending_fn != 18U) {                   // frame 18: control only
+        m_slot[m_pending_tn - 1U] = (uint8_t)(header == 0U ? 2U : field1);
+        m_slot_at[m_pending_tn - 1U] = m_bursts;
+      }
+    } else if (timed && m_slot[m_pending_tn - 1U] >= 4U && m_bursts - m_slot_at[m_pending_tn - 1U] <= 16U) {
+      header = 1U; field1 = m_slot[m_pending_tn - 1U];      // or as that timeslot was in the last 4 frames
     }
     // blocks 1 (14..229) and 2 (282..497): one 432-bit scrambled block, or two of 216 when split (training p)
-    if (type == BURST_NDB) {
-      for (unsigned i = 0; i < 216; i++) m_tch[i] = bit_at(start + 14U + i) ^ m_seq[i];
-      for (unsigned i = 0; i < 216; i++) m_tch[216 + i] = bit_at(start + 282U + i) ^ m_seq[216 + i];
-    } else {
-      for (unsigned i = 0; i < 216; i++) m_tch[i] = bit_at(start + 14U + i) ^ m_seq[i];
-      for (unsigned i = 0; i < 216; i++) m_tch[216 + i] = bit_at(start + 282U + i) ^ m_seq[i];
+    const uint8_t* seq2 = type == BURST_NDB ? m_seq + 216 : m_seq;
+    for (unsigned i = 0; i < 216; i++) {
+      m_tch[i] = bit_at(start + 14U + i) ^ m_seq[i];
+      m_tch[216 + i] = bit_at(start + 282U + i) ^ seq2[i];
     }
     const uint8_t tn = (uint8_t)m_pending_tn, fn = (uint8_t)m_pending_fn, mn = (uint8_t)(m_time_valid ? m_mn : 0U);
     // frame 18 (23.3.1.3) and common / assigned control, unallocated: signalling only
@@ -355,8 +417,12 @@ private:
       }
       return false;
     }
+    if (!marker_ok((uint8_t)field1, good && timed)) return false;
     // traffic slot: a stolen first half is an STCH, and the second one too when the first says so
-    if (type == BURST_NDB_SF && m_sig && m_sig(m_sig_ctx, m_tch, 216, tn, fn, mn, 0)) {
+    m_in_stch = type == BURST_NDB_SF;
+    const bool both = m_in_stch && m_sig && m_sig(m_sig_ctx, m_tch, 216, tn, fn, mn, 0);
+    m_in_stch = false;
+    if (both) {
       m_sig(m_sig_ctx, m_tch + 216, 216, tn, fn, mn, 1);
       return false;
     }
@@ -368,29 +434,51 @@ private:
     return true;
   }
 
-  uint8_t m_hist[HIST] = {};
-  uint8_t m_tch[432] = {};
-  uint64_t m_sr = 0;
-  uint32_t m_w = 0, m_since = 0, m_expect_n = 0, m_expect_y = 0, m_missed = 0, m_pending = 0;
-  uint32_t m_code = 0, m_bursts = 0, m_traffic = 0;
-  uint16_t m_aach = 0;
-  uint8_t m_pending_type = 0, m_marker = 0;
-  bool m_synced = false, m_have_pending = false, m_stolen = false, m_cell = false, m_time_valid = false;
-  uint8_t m_sys = 0;
-  uint8_t m_slot[4] = {};
-  uint32_t m_slot_at[4] = {};
-  uint32_t m_bsch = 0, m_pending_fn = 0, m_pending_tn = 0, m_pending_mn = 0;
-  bool m_defer_bsch = false, m_bsch_req = false;
-  uint8_t m_bsch_req_bits[120] = {};
-  uint32_t m_bsch_req_slot = 0, m_time_fixes = 0;
-  uint8_t m_traffic_tn = 0, m_traffic_fn = 0, m_traffic_mn = 0;
-  uint32_t m_sb_count = 0;
-  uint8_t m_seq[432] = {}, m_seq3[120] = {};
-  uint16_t m_surv[80] = {};
-  bool m_seq3_ready = false;
-  SigFn m_sig = nullptr;
-  void* m_sig_ctx = nullptr;
-  unsigned m_tn = 1, m_fn = 1, m_mn = 1, m_mcc = 0, m_mnc = 0, m_cc = 0;
+  // A usage marker is taken for traffic when signalling announced it, or at its second time in the same timeslot within
+  // 3 frames: one AACH alone, from noise or from another cell, is no call. Then it goes on for 1.5 s without being seen
+  bool marker_ok(uint8_t m, bool sure)
+  {
+    unsigned old = 0;
+    for (unsigned i = 0; i < 4; i++) {
+      if (m_conf[i] == m && m_bursts - m_conf_at[i] < 107U) { m_conf_at[i] = m_bursts; return true; }
+      if (m_bursts - m_conf_at[i] > m_bursts - m_conf_at[old]) old = i;
+    }
+    if (!sure) return false;
+    const unsigned t = m_pending_tn - 1U;
+    if (!(m_known && m_known[m]) && !(m_cand[t] == m && m_bursts - m_cand_at[t] <= 12U)) {
+      m_cand[t] = m; m_cand_at[t] = m_bursts;
+      return false;
+    }
+    m_conf[old] = m; m_conf_at[old] = m_bursts;
+    return true;
+  }
+  const uint32_t* m_known DV_ZERO;
+  uint8_t m_cand[4] DV_ZERO, m_conf[4] DV_ZERO;
+  uint32_t m_cand_at[4] DV_ZERO, m_conf_at[4] DV_ZERO;
+
+  uint8_t m_hist[HIST] DV_ZERO;
+  uint8_t m_tch[432] DV_ZERO;
+  uint64_t m_sr DV_ZERO;
+  uint32_t m_w DV_ZERO, m_since DV_ZERO, m_expect_n DV_ZERO, m_expect_y DV_ZERO, m_missed DV_ZERO, m_pending DV_ZERO;
+  uint32_t m_code DV_ZERO, m_bursts DV_ZERO, m_traffic DV_ZERO;
+  uint16_t m_aach DV_ZERO;
+  uint8_t m_pending_type DV_ZERO, m_marker DV_ZERO;
+  bool m_synced DV_ZERO, m_have_pending DV_ZERO, m_stolen DV_ZERO, m_cell DV_ZERO, m_time_valid DV_ZERO, m_in_stch DV_ZERO;
+  uint8_t m_sys DV_ZERO;
+  uint8_t m_slot[4] DV_ZERO;
+  uint32_t m_slot_at[4] DV_ZERO;
+  uint32_t m_bsch DV_ZERO, m_pending_fn DV_ZERO, m_pending_tn DV_ZERO, m_pending_mn DV_ZERO;
+  bool m_defer_bsch DV_ZERO, m_bsch_req DV_ZERO;
+  uint8_t m_bsch_req_bits[120] DV_ZERO;
+  uint32_t m_bsch_req_slot DV_ZERO, m_time_fixes DV_ZERO;
+  uint8_t m_traffic_tn DV_ZERO, m_traffic_fn DV_ZERO, m_traffic_mn DV_ZERO;
+  uint32_t m_sb_count DV_ZERO;
+  uint8_t m_seq[432] DV_ZERO, m_seq3[120] DV_ZERO;
+  uint16_t m_surv[80] DV_ZERO;
+  bool m_seq3_ready DV_ZERO;
+  SigFn m_sig DV_ZERO;
+  void* m_sig_ctx DV_ZERO;
+  unsigned m_tn = 1, m_fn = 1, m_mn = 1, m_mcc DV_ZERO, m_mnc DV_ZERO, m_cc DV_ZERO;
 };
 
 }  // namespace dv

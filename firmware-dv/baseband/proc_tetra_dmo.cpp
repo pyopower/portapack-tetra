@@ -24,6 +24,7 @@
 #include "tetra_burst_demod.hpp"
 #include "tetra_dmo.hpp"
 #include "tetra_speech.hpp"
+#include "tetra_tone.hpp"
 #include "tetra_dmo_status.hpp"
 
 extern "C" {
@@ -42,6 +43,10 @@ extern int16_t tetra_lsp_cb3[512][4];
 // Debug counters at a fixed symbol (read from the USB shell with read_memory; address from the .map):
 //  [0] execute calls  [1] max execute cycles  [2] executes > 0.6 ms  [3] max burst demod run cycles (64 samples)
 //  [4] samples lost (FIFO full)  [5] bursts  [6] traffic slots  [7] dropped voice jobs  [8] good frames
+extern "C" {
+// high pass 330 Hz, +4 dB at 1.1 kHz, -3 dB above 2.8 kHz (chosen by ear on the H2's speaker)
+float tetra_tone_eq[15] __attribute__((used)) = {0.847540f, -1.695081f, 0.847540f, -1.666292f, 0.723869f, 1.176288f, -0.907407f, 0.220910f, -0.907407f, 0.397197f, 0.897467f, 0.746392f, 0.266145f, 0.660332f, 0.249672f};
+}
 extern "C" { volatile uint32_t tetra_dmo_dbg[16] __attribute__((used)); }
 static inline uint32_t cyc() { return *(volatile uint32_t*)0xE0001004U; }   // DWT->CYCCNT
 
@@ -192,6 +197,7 @@ class TetraDmoProcessor : public BasebandProcessor {
     uint32_t play_talker = 0, play_dst = 0;
 
     tetra_acelp_state acelp{};
+    dv::SpeechTone tone{};
     uint32_t bad_run = 0;
     int16_t ring[RING] = {};
     std::atomic<unsigned> ring_r{0}, ring_w{0};
@@ -276,6 +282,7 @@ class TetraDmoProcessor : public BasebandProcessor {
         if (j.reset) {
             bad_run = 0;
             tetra_acelp_reset(&acelp);
+            tone.talker();
             ring_reset_request = true;
         }
         uint8_t frames[274], bfi[2];
@@ -298,9 +305,8 @@ class TetraDmoProcessor : public BasebandProcessor {
                 if (++bad_run > 1U) std::memset(pcm, 0, sizeof(pcm));
                 else for (int k = 0; k < 240; k++) pcm[k] = (int16_t)(pcm[k] / 2);
             }
+            tone.run(pcm);                                // for the small speaker, every talker as loud
             for (int k = 0; k < 240; k++) {
-                int32_t v = (int32_t)pcm[k] * 2;
-                pcm[k] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
                 const unsigned w = ring_w.load(std::memory_order_relaxed);
                 if (((w - ring_r.load(std::memory_order_acquire)) & (RING - 1U)) < RING - 1U) {
                     ring[w] = pcm[k];

@@ -11,4 +11,5 @@ cd "$ROOT/mayhem/build-tetra"
 [ -f build.ninja ] || cmake -G Ninja -DTETRA_FIRMWARE=ON -DDV_TETRA_FLAGS="${DV_TETRA_FLAGS}" .. > cmake_fw.log 2>&1
 cmake -DTETRA_FIRMWARE=ON -DDV_TETRA_FLAGS="${DV_TETRA_FLAGS}" .. > cmake_fw.log 2>&1
 nice ninja -j"$(nproc)" ${1:-firmware} > fw_build.log 2>&1 || { grep -E "error|does not fit|FAILED|overflow" fw_build.log | head -20; exit 1; }
+[ -n "$1" ] || python3 "$ROOT/tools/check_m4_images.py" firmware/portapack-mayhem-firmware.bin || { echo 'an M4 image does not fit: NOT to be flashed'; exit 1; }
 ls -la firmware/portapack-mayhem-firmware.bin

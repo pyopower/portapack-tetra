@@ -3,6 +3,8 @@
  */
 #include "ui_tetra_dv.hpp"
 #include "tetra_lsp_flash.hpp"
+#include "../../../../../firmware-dv/common/tetra_tea_tables.h"
+#include "../../../../../firmware-dv/common/tetra_nettime.hpp"
 #include <cstring>
 #include <algorithm>
 #include "baseband_api.hpp"
@@ -96,6 +98,13 @@ void log_line(const std::filesystem::path& path, const std::filesystem::path& ol
         if (f.create(path)) return;
     }
     f.write_line(s);
+}
+// 10 log10 of a power (the float's exponent and a short polynomial, as the M4's), relative to full scale, in dB
+int db_of(float p) {
+    union { float f; uint32_t u; } v{p > 1e-3f ? p : 1e-3f};
+    const float e = (float)((int)(v.u >> 23) - 127);
+    v.u = (v.u & 0x007FFFFFU) | 0x3F800000U;
+    return (int)((e + (-0.34484843f * v.f + 2.02466578f) * v.f - 0.67487759f - 31.0f) * 3.0103f - 0.5f);
 }
 // signed micro-degrees as "-3.123456"
 std::string deg6(int32_t v) {
@@ -1078,6 +1087,10 @@ void TetraDvView::check_radio() {
     const uint8_t bri = (backlight() && backlight()->levels() > 1) ? (uint8_t)backlight()->level() : saved_bright_;
     if (lna != saved_lna_ || vga != saved_vga_ || amp != saved_amp_ || vol != saved_volume_ || scr != saved_screen_ ||
         bri != saved_bright_) {
+        if (lna != saved_lna_ || vga != saved_vga_ || amp != saved_amp_) {   // other gains: other levels
+            floor_p_ = 0.0f;
+            for (auto& k : poor_) k = {};
+        }
         saved_lna_ = lna; saved_vga_ = vga; saved_amp_ = amp; saved_volume_ = vol;
         saved_screen_ = scr; saved_bright_ = bri;
         radio_dirty_ = 1;
@@ -1229,6 +1242,9 @@ void TetraDvView::load_lsp(tetra_dv_status_t& s) {
         std::memcpy(s.lsp_cb[t], src, sizes[t] * sizeof(int16_t));
         src += sizes[t];
     }
+    std::memcpy(s.gain_cb, tetra_gain_flash, sizeof(tetra_gain_flash));
+    if (s.tea_tab) std::memcpy(s.tea_tab, tetra_tea_tables, sizeof(tetra_tea_tables));   // and the ciphers' tables
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     s.lsp_loaded = 1;
 }
 
@@ -1454,6 +1470,8 @@ void TetraDvView::update_cards() {
 
 // a call ended: to the history (if it lasted)
 void TetraDvView::end_call() {
+    trip("LLAMADA " + (model_.gssi ? to_string_dec_uint(model_.gssi) : "m" + to_string_dec_uint(model_.marker)) + "  " +
+         to_string_dec_uint(model_.secs) + " s" + (voice_quiet_ == 0xFFFFU ? "  sin voz" : "") + "  calidad " + to_string_dec_uint(model_.quality));
     if (model_.secs >= 1) {
         for (int i = HISTORY - 1; i > 0; i--) model_.past[i] = model_.past[i - 1];
         rtc::RTC dt;
@@ -1477,18 +1495,19 @@ void TetraDvView::end_call() {
 // by the first step (an error that grew: the other way), and a correction that changes nothing (a board on an
 // external reference) is given up after three steps.
 void TetraDvView::calibrate(const tetra_dv_status_t* s, uint32_t f) {
-    if (cal_off_ || model_.playing || s->quality < 80U || !s->locked) { cal_n_ = 0; return; }
+    if (cal_off_ || model_.playing || s->quality < 80U || !s->locked) { cal_n_ = 0; cal_sum_ = 0; return; }
     if (cal_wait_) { cal_wait_--; return; }
     cal_sum_ += s->afc_hz;
     if (++cal_n_ < 10U * 60U) return;
     const int32_t err = (int32_t)(cal_sum_ / (int64_t)cal_n_);
     cal_sum_ = 0; cal_n_ = 0;
     const int32_t a = err < 0 ? -err : err;
-    if (cal_steps_) {
-        const int32_t was = cal_last_err_ < 0 ? -cal_last_err_ : cal_last_err_;
+    const int32_t was = cal_last_err_ < 0 ? -cal_last_err_ : cal_last_err_;
+    // only after a step: from a small error, a drift says nothing of the sign
+    if (cal_steps_ && was > 300) {
         if (a > was + was / 4) {                         // grew: the wrong way, back and the other way round
             cal_sign_ = (int8_t)-cal_sign_;
-        } else if (a > (was * 9) / 10 && was > 300) {    // no change: the correction does not reach this clock
+        } else if (a > (was * 9) / 10) {    // no change: the correction does not reach this clock
             if (cal_steps_ >= 3U) {                      // given up: Mayhem's correction as it was
                 cal_off_ = true;
                 persistent_memory::set_correction_ppb(cal_start_ppb_);
@@ -1637,7 +1656,7 @@ void TetraDvView::on_frame() {
     tetra_ui_dbg[0]++;
     if (!s) return;
     send_keys(s);
-    s->rx_hz = receiver_model.target_frequency();
+    s->rx_hz = follow_rx_ ? follow_rx_ : receiver_model.target_frequency();
     tetra_ui_dbg[1] = (uint32_t)search_;
     tetra_ui_dbg[2] = shot_lo_;
     tetra_ui_dbg[3] = (uint32_t)n_cand_;
@@ -1649,9 +1668,17 @@ void TetraDvView::on_frame() {
     if (++frames_since_save_ > 600U && (seen_dirty_ || members_dirty_ || ids_dirty_)) save();
     if (priv_sent_ != priv_mode_) { priv_sent_ = priv_mode_; if (s) s->priv_mode = priv_mode_; save(); }
     if (wake_saved_ != wake_call_) { if (wake_saved_ != 0xFF) save(); wake_saved_ = wake_call_; }
+    // speech in the last half second: some good frames, not the few a 4-bit CRC lets through
+    if (!model_.playing) voice_quiet_ = 0xFFFFU;
+    if (++voice_frames_ >= 30U) {
+        const uint32_t dg = s->good_frames - voice_good_, db = s->bad_frames - voice_bad_;
+        voice_good_ = s->good_frames; voice_bad_ = s->bad_frames; voice_frames_ = 0;
+        if (model_.playing && dg >= 3U && dg * 3U > db) voice_quiet_ = 0;
+        else if (voice_quiet_ < 0xFFFFU) voice_quiet_++;
+    }
     // a call being played, or a cell search / a change to a better cell (not the short measurements of the
     // neighbours): the screen on (when chosen) and its off timer held until it ends
-    if (wake_call_ && (model_.playing || (model_.searching && search_ != Search::Neigh))) {
+    if (wake_call_ && (talking() || (model_.searching && search_ != Search::Neigh))) {
         if (EventDispatcher::is_display_sleep()) EventDispatcher::set_display_sleep(false);
         portapack::bl_tick_counter = 0;
     }
@@ -1677,6 +1704,8 @@ void TetraDvView::on_frame() {
         case Search::Track:
             if (s->time_valid && (s->mcc || s->mnc)) {
                 frames_no_cell_ = 0;
+                trip_track();
+                network_clock();
                 sweep_after_verify_ = false;
                 // neighbour cells: a new serving cell starts a new table
                 if (s->main_hz && s->main_hz != nb_cell_hz_) { nb_cell_hz_ = s->main_hz; n_nb_ = 0; }
@@ -1709,15 +1738,7 @@ void TetraDvView::on_frame() {
                     const bool just_left = s->alloc_gssi == back_gssi_ && back_frames_ < 8U * 60U;
                     if (ah && d > 3000U && !s->alloc_enc && wanted && !s->playing && !just_left) {
                         control_f_ = f;
-                        follow_um_ = s->alloc_um;
-                        s->follow_um = s->alloc_um;
-                        s->follow_gssi = s->alloc_gssi;
-                        s->follow_a = s->alloc_priv ? s->alloc_a : 0U;
-                        follow_frames_ = 0;
-                        follow_alive_ = 0;
-                        model_.follow_hz = ah;
-                        search_ = Search::Follow;
-                        tune(ah, true);
+                        follow_to({ah, s->alloc_gssi, s->alloc_priv ? s->alloc_a : 0U, s->alloc_um, s->alloc_ts});
                         break;
                     }
                 }
@@ -1728,25 +1749,32 @@ void TetraDvView::on_frame() {
                     sig_good_at_ = s->sig_good; sig_bad_at_ = s->sig_bad;
                     const bool failing = bad >= 3U && good * 4U < bad;
                     fail_frames_ = 0;
-                    fail_secs_ = failing && !model_.playing ? fail_secs_ + 1U : 0U;
+                    fail_secs_ = failing && !talking() ? fail_secs_ + 1U : 0U;
                     if (fail_secs_ >= 5U && auto_search_) {
                         fail_secs_ = 0;
                         synced_frames_ = 0;
                         used_noted_f_ = 0;
-                        search_known(true);
+                        cell_lost();
                         break;
                     }
                 }
                 // measure the neighbours (about 70 ms each, ~1 s in all): when the serving cell gets weak (3 s), at most
                 // every 20 s (10 s when poor); during a call only when the cell is about to be lost; and every 3 min
                 // anyway (no call) to find a clearly better cell before this one fails
+                {
+                    const uint32_t f = receiver_model.target_frequency();
+                    if (f != q_from_) { q_from_ = f; q_frames_ = 0; }
+                    if (q_frames_ < 60U) { q_frames_++; q_avg_ = s->quality; }   // the first ones: the carrier's before still
+                    q_avg_ += ((float)s->quality - q_avg_) / 120.0f;
+                }
                 const bool poor = s->quality < 50U || s->power_db10 < -700;
                 const bool weak = poor || s->quality < 80U || s->power_db10 < -550;
-                weak_frames_ = (weak && (!model_.playing || s->quality < 30U)) ? weak_frames_ + 1U : 0U;
+                weak_frames_ = (weak && (!talking() || s->quality < 30U)) ? weak_frames_ + 1U : 0U;
                 ++since_nscan_;
                 const bool due = (weak_frames_ > 3U * 60U && since_nscan_ > (poor ? 10U : 20U) * 60U) ||
-                                 (!model_.playing && since_nscan_ > 3U * 60U * 60U);
+                                 (!talking() && since_nscan_ > 3U * 60U * 60U);
                 if (due && n_nb_ > 0 && auto_search_) {
+                    lost_ = false;
                     since_nscan_ = 0;
                     weak_frames_ = 0;
                     serving_f_ = receiver_model.target_frequency();
@@ -1785,12 +1813,13 @@ void TetraDvView::on_frame() {
             } else {
                 synced_frames_ = 0;
                 used_noted_f_ = 0;   // back to a cell later: one more use
-                if (auto_search_ && ++frames_no_cell_ > 6U * 60U) {
+                // with neighbours known, 2 s (on the move the cell does not come back); else 6 s
+                if (auto_search_ && ++frames_no_cell_ > (n_nb_ > 0 && !sweep_after_verify_ ? 2U : 6U) * 60U) {
                     frames_no_cell_ = 0;
                     if (redirect_to_) { redirect_failed_ = redirect_to_; redirect_to_ = 0; redirect_wait_ = 0; }   // the main carrier did not answer
                     // signal lost: the known neighbours first, then the whole band
                     if (!sweep_after_verify_) {
-                        search_known(true);
+                        cell_lost();
                     } else {
                         sweep_after_verify_ = false;
                         start_search();
@@ -1845,7 +1874,13 @@ void TetraDvView::on_frame() {
                 model_.searching = false;
                 break;
             }
-            if (verify_frames_ > 3U * 60U) {
+            // no TETRA bursts there after 1.6 s (enough for the demodulator's frequency hops): the next one
+            if (verify_frames_ > 3U * 60U || (verify_frames_ > 96U && !s->locked)) {
+                // a better one than the serving cell by its level, and nothing to be read there: not again for 20 min
+                if (!sweep_after_verify_ && i_cand_ == 0 && n_cand_ == 2 && cand_[1].f == serving_f_) {
+                    trip("NO VALE " + mhz(cand_[0].f) + ": nivel " + to_string_dec_int(db_of(cand_[0].p)) + " dB sin senal legible");
+                    note_poor(cand_[0].f, cand_[0].p, floor_p_);
+                }
                 if (++i_cand_ >= n_cand_) {        // nothing: start again (the track state waits 6 s first)
                     if (sweep_after_verify_) { sweep_after_verify_ = false; start_search(); break; }
                     search_ = Search::Track;
@@ -1862,6 +1897,24 @@ void TetraDvView::on_frame() {
             // stay while the call shows: played, or its usage marker on the carrier's AACH (also between overs);
             // back to the control carrier after 3 s without it (or 2 s after tuning if it never showed)
             follow_frames_++;
+            // the control carrier heard meanwhile: the last call of a chosen group it announces (on any carrier, its own
+            // too) waits for this one to end or pause, 20 s at most
+            if (s->alloc_seq != alloc_seen_) {
+                alloc_seen_ = s->alloc_seq;
+                bool wanted = true;
+                for (int k = 0; k < MAX_GROUPS; k++)
+                    if (filter_on_ && chosen_[k]) { wanted = chosen_[k] == s->alloc_gssi; if (wanted) break; }
+                if (s->dual && wanted && s->alloc_hz && !s->alloc_enc && s->alloc_gssi != s->follow_gssi) {
+                    next_ = {s->alloc_hz, s->alloc_gssi, 0U, s->alloc_um, s->alloc_ts};
+                    next_frames_ = follow_frames_;
+                }
+            }
+            if (next_.hz && follow_frames_ - next_frames_ > 20U * 60U) next_.hz = 0;
+            if (next_.hz && !s->playing && follow_frames_ > 60U) {
+                const Followed n = next_;
+                follow_to(n);
+                break;
+            }
             bool alive = s->playing != 0U;
             for (int i = 0; i < 8 && !alive && follow_um_; i++) alive = s->markers_active[i] == follow_um_;
             if (alive) follow_alive_ = follow_frames_;
@@ -1881,9 +1934,19 @@ void TetraDvView::on_frame() {
             cell_.update();
             if (--wait_ > 0) break;
             nb_[i_nb_].p = s->chan_power;
+            if (nb_[i_nb_].p > 0.0f && (floor_p_ == 0.0f || nb_[i_nb_].p < floor_p_)) floor_p_ = nb_[i_nb_].p;
             if (++i_nb_ < n_nb_) { tune(nb_[i_nb_].hz); wait_ = 4; break; }
+            if (lost_) {
+                lost_ = false;
+                for (int i = 0; i < n_nb_; i++) nb_[i].p = worth_of(nb_[i].hz, nb_[i].p);
+                search_known(true);
+                break;
+            }
             int best = 0;
+            for (int i = 0; i < n_nb_; i++) nb_[i].p = nb_[i].hz == serving_f_ ? 0.0f : worth_of(nb_[i].hz, nb_[i].p);
             for (int i = 1; i < n_nb_; i++) if (nb_[i].p > nb_[best].p) best = i;
+            const float level = serving_p_;
+            serving_p_ = judge(serving_f_, serving_p_);
             // the network's hysteresis (D-NWRK-BROADCAST): fast one when the serving cell is weak, slow otherwise
             // (2 dB steps; 6 dB when not known)
             float factor = 4.0f;
@@ -1896,6 +1959,9 @@ void TetraDvView::on_frame() {
                                             100.0f, 158.0f, 251.0f, 398.0f, 631.0f, 1000.0f};   // 10^(2n/10)
                 factor = F[db / 2U > 15U ? 15U : db / 2U];
             }
+            trip("VECINAS " + mhz(serving_f_) + " " + to_string_dec_int(db_of(level)) + " dB calidad " +
+                 to_string_dec_uint((uint32_t)q_avg_) + (serving_p_ < level ? " (como " + to_string_dec_int(db_of(serving_p_)) + ")" : std::string("")) + ", mejor " + mhz(nb_[best].hz) + " " +
+                 to_string_dec_int(db_of(nb_[best].p)) + " dB: " + (nb_[best].p > serving_p_ * factor ? "cambia" : "sigue"));
             if (nb_[best].p > serving_p_ * factor) {
                 cand_[0] = {nb_[best].hz, nb_[best].p};
                 cand_[1] = {serving_f_, serving_p_};
@@ -1915,14 +1981,145 @@ void TetraDvView::on_frame() {
     }
 }
 
+// A call on another carrier of the cell (or, after one, on the control carrier). When both fit in what the HackRF
+// receives at once, the M4 goes on hearing the control one (tetra_dual.hpp): the higher of the two at the tuned place,
+// 768 kHz above the tuner's LO, the other up to 1.66 MHz below, but not on the LO itself (DC)
+void TetraDvView::follow_to(const Followed& c) {
+    tetra_dv_status_t* s = m4_status_;
+    follow_um_ = c.um;
+    s->follow_um = c.um;
+    s->follow_gssi = c.gssi;
+    s->follow_a = c.a;
+    follow_frames_ = 0;
+    follow_alive_ = 0;
+    next_.hz = 0;
+    search_ = Search::Follow;
+    const int32_t d = (int32_t)(c.hz - control_f_), a = d < 0 ? -d : d;
+    const bool same = a <= 3000, both = !same && a <= 1660000 && (a < 718000 || a > 818000);
+    model_.follow_hz = same ? 0U : c.hz;
+    follow_rx_ = same ? 0U : c.hz;
+    s->dual = !both ? 0U : d > 0 ? 1U : 2U;
+    s->dual_off = -a;
+    s->dual_ts = c.ts;
+    s->dual_ctrl_hz = control_f_;
+    retune(both && d < 0 ? control_f_ : same ? control_f_ : c.hz);
+}
+
+float TetraDvView::worth_of(uint32_t hz, float p) const {
+    for (const auto& k : poor_)      // much stronger now: another matter
+        if (k.hz == hz && frames_running_ - k.at < 20U * 3600U && k.worth < p && p < k.p * 10.0f) return k.worth;
+    return p;
+}
+
+// the serving cell's level as its quality says (one seen on the road at -29 dB, quality 48 and 15 % of its
+// signalling bad, was kept 39 minutes while another at -34 dB had 100)
+float TetraDvView::judge(uint32_t hz, float p) {
+    if (p > 0.0f && (floor_p_ == 0.0f || p < floor_p_)) floor_p_ = p;
+    // quality -> signal over the noise that gives it: 3, 5, 7, 10, 14 and 20 dB
+    static const float OVER[6] = {2.0f, 3.2f, 5.0f, 10.0f, 25.0f, 100.0f};
+    const int q = (int)q_avg_;
+    const float worth = q >= 90 ? p : floor_p_ * OVER[q < 40 ? 0 : q / 10 - 3];
+    if (worth * 2.0f < p) { note_poor(hz, p, worth); return worth; }
+    for (auto& k : poor_) if (k.hz == hz) k = {};
+    return p;
+}
+
+void TetraDvView::note_poor(uint32_t hz, float p, float worth) {
+    int at = 0;
+    for (int i = 0; i < 6; i++) {
+        if (poor_[i].hz == hz) { at = i; break; }
+        if (poor_[i].at < poor_[at].at) at = i;
+    }
+    poor_[at] = {hz, frames_running_, p, worth};
+}
+
+void TetraDvView::trip(const std::string& what) {
+    log_line(u"/TETRA/viaje.txt", u"/TETRA/viaje.old", now_str() + "  " + what);
+}
+
+void TetraDvView::network_clock() {
+    const uint32_t t = m4_status_->net_time, z = m4_status_->net_zone;
+    if (t == net_seen_) return;
+    net_seen_ = t;
+    const uint32_t s = dv::net_time_seconds(t, z);
+    if (!s) return;
+    rtc::RTC dt;
+    rtc_time::now(dt);
+    const int32_t diff = (int32_t)(s - dv::net_seconds({dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute(), dt.second()}));
+    const int32_t change = diff - net_diff_;
+    const bool first = net_diff_ == 0x7FFFFFFF;
+    net_diff_ = diff;
+    if (first || change > 4 || change < -4 || (diff <= 20 && diff >= -20)) return;   // the RTC loses some 5 s when it is set: not again for that
+    const dv::NetTime n = dv::net_date(s);
+    trip("HORA de la red: el reloj cambia ahora");
+    rtc::RTC set{n.year, n.month, n.day, n.hour, n.minute, n.second};
+    rtc_time::set(set);
+    net_diff_ = 0;
+    trip("HORA puesta");
+}
+
+// on a cell: the change of cell once its SYSINFO is read, then the signal when it moved 6 dB (5 s at least) or a minute
+void TetraDvView::trip_track() {
+    const tetra_dv_status_t& s = *m4_status_;
+    if (!s.main_hz) return;                              // its SYSINFO not yet
+    const uint32_t f = receiver_model.target_frequency(), now = frames_running_;
+    const int16_t d = (int16_t)(s.power_db10 - trip_db10_);
+    const bool fresh = f != trip_from_ || trip_lost_at_;
+    if (!fresh && (now - trip_at_ < 5U * 60U || (d < 60 && d > -60 && now - trip_at_ < 60U * 60U))) return;
+    std::string l = fresh ? "CELULA " : "senal  ";
+    l += mhz(f) + " LA " + to_string_dec_uint(s.cell_la) + "  " + to_string_dec_int(s.power_db10 / 10) + " dB  calidad " +
+         to_string_dec_uint(s.quality) + "  mal " + to_string_dec_uint(s.sig_bad) + "/" + to_string_dec_uint(s.sig_good + s.sig_bad);
+    if (fresh && trip_lost_at_) l += "  tras " + to_string_dec_uint((now - trip_lost_at_) / 60U) + " s sin celula";
+    trip(l);
+    trip_from_ = f; trip_lost_at_ = 0; trip_at_ = now; trip_db10_ = s.power_db10;
+}
+
+// The cell lost: its neighbours measured again (70 ms each), to try the strongest now first; then the cells used before
+void TetraDvView::cell_lost() {
+    // lost with a good level: interference, not distance; not taken again for its level
+    if (m4_status_->quality < q_avg_) q_avg_ = m4_status_->quality;
+    if (q_avg_ < 60.0f) judge(receiver_model.target_frequency(), m4_status_->chan_power);
+    q_from_ = 0;
+    if (!trip_lost_at_) {
+        trip_lost_at_ = frames_running_ ? frames_running_ : 1U;
+        trip("PERDIDA " + mhz(receiver_model.target_frequency()) + "  " + to_string_dec_int(m4_status_->power_db10 / 10) + " dB  calidad " +
+             to_string_dec_uint(m4_status_->quality));
+    }
+    if (n_nb_ <= 0) { search_known(true); return; }
+    follow_clear();
+    lost_ = true;
+    since_nscan_ = 0;
+    weak_frames_ = 0;
+    serving_f_ = receiver_model.target_frequency();
+    serving_p_ = m4_status_->chan_power;
+    i_nb_ = 0;
+    search_ = Search::Neigh;
+    model_.searching = true;
+    tune(nb_[0].hz);
+    wait_ = 4;
+}
+
+// To another carrier of the cell. The M4 is told before the tuner moves (and again by the change itself): it takes the
+// control carrier's cadence and time then, and they would be lost by the time the new frequency is set
+void TetraDvView::retune(uint32_t f) {
+    if (m4_status_) {
+        m4_status_->retune_keep_cell = 1;
+        m4_status_->retune_seq = ++retune_seq_;
+        chThdSleepMilliseconds(2);
+    }
+    if (f != receiver_model.target_frequency()) tune(f, true);
+}
+
 // a search while following a call: the M4 must play any call again
 void TetraDvView::follow_clear() {
     if (m4_status_) {
         m4_status_->follow_um = 0;
         m4_status_->follow_gssi = 0;
         m4_status_->follow_a = 0;
+        m4_status_->dual = 0;
     }
     follow_um_ = 0;
+    follow_rx_ = 0;
     model_.follow_hz = 0;
 }
 
@@ -1933,12 +2130,14 @@ void TetraDvView::follow_end() {
         m4_status_->follow_um = 0;
         m4_status_->follow_gssi = 0;
         m4_status_->follow_a = 0;
+        m4_status_->dual = 0;
     }
     follow_um_ = 0;
+    follow_rx_ = 0;
     model_.follow_hz = 0;
     search_ = Search::Track;
     frames_no_cell_ = 0;
-    tune(control_f_, true);
+    retune(control_f_);
 }
 
 void TetraDvView::on_status(tetra_dv_status_t& s) {

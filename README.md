@@ -44,12 +44,25 @@ the spectrum in 12.5 kHz steps, so it also finds carriers half a channel off the
 When the cell is lost, or is still heard but its signalling comes almost all with errors for 5 s, the neighbours
 heard strongest are tried first, then the band is swept.
 
+The cell is chosen by level **and quality**: a strong carrier that reads badly does not hold the receiver, and those
+that fail when tried are left alone for 20 minutes. This is meant for use in a vehicle. Cell changes, signal and calls
+are logged in `/TETRA/viaje.txt` on the SD card (an activity log: delete it if you do not want it).
+
+When a call goes on another carrier of the same cell, within some 1.6 MHz, the receiver keeps reading the control
+channel too. If the network sends the time, the device's clock is set from it, in local time.
+
+## Sound
+
+Speech is equalised for the PortaPack's small speaker (less of the bass that makes it rattle, more midrange), with an
+automatic level per talker and a limiter, so that people far from the microphone and right on it sound alike.
+
 ## Frequency calibration
 
 The HackRF's crystal can be off by tens of kHz and drifts with temperature. On the main carrier the cell announces,
 with a good signal and no call, it measures its own error with the AFC and corrects the HackRF's clock little by
 little: every 30 s while off, every 5 minutes after. The correction is kept (Mayhem's own) and shown in
-**INFO → CELULA**, next to the AFC.
+**INFO → CELULA**, next to the AFC. When the HackRF runs on an external 10 MHz reference (as some PortaPacks provide),
+the correction has no effect; it is seldom needed then.
 
 ## TEA keys
 

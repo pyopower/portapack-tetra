@@ -11,6 +11,10 @@
 #include <complex>
 #include <cstdint>
 
+#ifndef DV_ZERO
+#define DV_ZERO = {}   // members that start at 0: empty in the firmware, whose objects are in memory already cleared
+#endif
+
 namespace dv {
 
 struct Cf { float r, i; };
@@ -25,21 +29,13 @@ public:
 
   void init()
   {
-    // RRC 0.35 sampled at 48 kHz (fractional samples per symbol), +-5 symbols
-    const int span = (N_MF - 1) / 2;
-    const float a = 0.35f;
-    float sum = 0.0f;
-    for (int i = 0; i < N_MF; i++) {
-      const float t = (float)(i - span) / SPS;
-      float v;
-      if (fabsf_(t) < 1e-6f) v = 1.0f - a + 4.0f * a / PI_F;
-      else if (fabsf_(fabsf_(4.0f * a * t) - 1.0f) < 1e-4f)
-        v = a * 0.70710678f * ((1.0f + 2.0f / PI_F) * fast_sin(PI_F / (4.0f * a)) + (1.0f - 2.0f / PI_F) * fast_cos(PI_F / (4.0f * a)));
-      else v = (fast_sin(PI_F * t * (1.0f - a)) + 4.0f * a * t * fast_cos(PI_F * t * (1.0f + a))) / (PI_F * t * (1.0f - (4.0f * a * t) * (4.0f * a * t)));
-      m_h[i] = v;
-      sum += v;
-    }
-    for (int i = 0; i < N_MF; i++) m_h[i] /= sum;
+    // RRC 0.35 sampled at 48 kHz (fractional samples per symbol), +-5 symbols, sum 1: the first half and the centre
+    static const float H[(N_MF + 1) / 2] = {
+      3.434752580e-03f, 1.193400705e-03f, -4.345615860e-03f, -1.854280825e-03f, 4.978641402e-03f,
+      4.278872802e-04f, -9.513682686e-03f, 1.064786687e-03f, 2.442342974e-02f, 9.605011903e-03f,
+      -5.051961169e-02f, -6.001342461e-02f, 7.732125372e-02f, 2.990429997e-01f, 4.095086455e-01f
+    };
+    for (int i = 0; i < N_MF; i++) m_h[i] = H[i < N_MF / 2 ? i : N_MF - 1 - i];
     reset();
   }
 
@@ -49,7 +45,18 @@ public:
     m_next = 4.0f; m_step = 0.5f * SPS; m_half = 0; m_pow = 1e-6f; m_peak = 1e-6f;
   }
 
-  // in: n complex samples at 48 kHz; out: one dibit (0..3) per symbol, up to n / 2.6 + 2. Returns the count.
+  // another frequency: its level and lock are judged afresh (a weaker carrier than the last one was taken for none, the
+  // AFC and the hops stopped until the old peak had decayed, a minute or more). The AFC starts from the offset of the
+  // last locked carrier, trusted for three windows before hopping, and the symbol clock from its nominal rate: noise
+  // takes both far away, and a good carrier needed seconds to bring the clock back
+  void retune()
+  {
+    if (m_good_freq != 0.0f) { m_freq = m_good_freq; m_tol = 3U; }
+    m_step = 0.5f * SPS; m_hop = 0;
+    m_inpow = m_peak = 1e-6f; m_present = false;
+    m_win_sym = 0; m_win_tr = 0; m_bad = 0; m_locked = false;
+  }
+
   // in: n complex samples at 48 kHz; out: one dibit per symbol (up to n / 2.6 + 2). Returns the count.
   // Plain float arithmetic (Cf with forced inlining): at -Os, std::complex operators become function calls.
   __attribute__((optimize("O2"))) unsigned run(const std::complex<float>* in_c, unsigned n, uint8_t* out)
@@ -98,8 +105,9 @@ public:
         e = e > 1.0f ? 1.0f : (e < -1.0f ? -1.0f : e);   // bounded: never step outside the 8-sample history
         m_next += GARDNER_P * e;
         m_step += GARDNER_I * e;
-        if (m_step < 0.48f * SPS) m_step = 0.48f * SPS;
-        if (m_step > 0.52f * SPS) m_step = 0.52f * SPS;
+        // both clocks are within some 50 ppm: 0.1 % is plenty
+        if (m_step < 0.4995f * SPS) m_step = 0.4995f * SPS;
+        if (m_step > 0.5005f * SPS) m_step = 0.5005f * SPS;
 
         // differential detection d = s * conj(prev)
         const float dr = s.r * m_sym.r + s.i * m_sym.i, di = s.i * m_sym.r - s.r * m_sym.i;
@@ -151,9 +159,9 @@ public:
     // locked: >= 4 training sequences in the window (random matches: ~0.3 per window)
     const bool good = m_win_tr >= 4U;
     m_win_sym = 0; m_win_tr = 0;
-    if (good) { m_locked = true; m_bad = 0; return; }
-    if (m_hold || ++m_bad < (m_locked ? 4U : 1U)) return;              // once locked, ride through fades of ~0.5 s
-    m_bad = 0; m_locked = false;
+    if (good) { m_locked = true; m_bad = 0; m_good_freq = m_freq; return; }
+    if (m_hold || ++m_bad < (m_locked ? 4U : m_tol)) return;              // once locked, ride through fades of ~0.5 s
+    m_bad = 0; m_locked = false; m_tol = 1U;
     static const float HOP[] = {4500.0f, -9000.0f, 13500.0f, -18000.0f, 9000.0f};   // 0, +4.5, -4.5, +9, -9 kHz
     m_freq += HOP[m_hop];
     m_hop = (m_hop + 1U) % 5U;
@@ -168,8 +176,8 @@ private:
   static constexpr float GARDNER_P = 0.02f;
   static constexpr float GARDNER_I = 0.0002f;
   // matched filter: symmetric taps, delay line stored twice so the window is contiguous (no wrap per tap)
-  float m_h[N_MF] = {};
-  Cf m_z[2 * N_MF] = {};
+  float m_h[N_MF] DV_ZERO;
+  Cf m_z[2 * N_MF] DV_ZERO;
   int m_zp = 0;
   __attribute__((always_inline)) Cf mf_run(const Cf x)
   {
@@ -187,16 +195,17 @@ private:
     return {re, im};
   }
   Cf m_rot{1.0f, 0.0f};
-  Cf m_hist[8] = {};
+  Cf m_hist[8] DV_ZERO;
   Cf m_sym{1.0f, 0.0f}, m_mid{0.0f, 0.0f};
-  float m_freq = 0.0f, m_next = 4.0f, m_step = 0.5f * SPS, m_pow = 1e-6f, m_inpow = 1e-6f, m_peak = 1e-6f;
-  bool m_present = false;
+  float m_good_freq DV_ZERO;                                // the AFC's offset on the last locked carrier (0: none yet)
+  float m_freq DV_ZERO, m_next = 4.0f, m_step = 0.5f * SPS, m_pow = 1e-6f, m_inpow = 1e-6f, m_peak = 1e-6f;
+  bool m_present DV_ZERO;
   float m_phase_err = 0.4f;
-  unsigned m_count = 8U, m_half = 0U;
-  uint32_t m_n = 0U;
-  uint64_t m_sr = 0U;
-  uint32_t m_trainings_total = 0U, m_win_sym = 0U, m_win_tr = 0U, m_bad = 0U, m_hop = 0U;
-  bool m_locked = false, m_hold = false;
+  unsigned m_count = 8U, m_half DV_ZERO;
+  uint32_t m_n DV_ZERO;
+  uint64_t m_sr DV_ZERO;
+  uint32_t m_trainings_total DV_ZERO, m_win_sym DV_ZERO, m_win_tr DV_ZERO, m_bad DV_ZERO, m_hop DV_ZERO, m_tol = 1U;
+  bool m_locked DV_ZERO, m_hold DV_ZERO;
 };
 
 }  // namespace dv

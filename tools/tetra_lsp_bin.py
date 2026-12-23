@@ -20,9 +20,10 @@ with open(sys.argv[2], 'w') as f:
             '// The LSP codebooks are loaded from the SD card (/TETRA/acelp_lsp.bin) into RAM by the M0.\n// ETSI data (copyright ETSI), not covered by this project\'s GPL; not kept in the repository.\n'
             '#include <stdint.h>\n'
             'int16_t tetra_lsp_cb1[256][3];\nint16_t tetra_lsp_cb2[512][3];\nint16_t tetra_lsp_cb3[512][4];\n'
+            '#if TETRA_TEA_RAM   // the receiver\'s image (PTDV): this one from the M0 too\nint16_t tetra_gain_cb[64][2];\n#else\n'
             'const int16_t tetra_gain_cb[64][2] = {\n')
     for k in range(64): f.write('    {%d, %d},\n' % (g[2 * k], g[2 * k + 1]))
-    f.write('};\n')
+    f.write('};\n#endif\n')
 if len(sys.argv) > 3:
     with open(sys.argv[3], 'w') as f:
         f.write('// ACELP LSP codebooks (generated from firmware-dv/sdcard/TETRA/acelp_lsp.bin by the same tool: tools/tetra_lsp_bin.py)\n'
@@ -32,4 +33,9 @@ if len(sys.argv) > 3:
                 'static const int16_t tetra_lsp_flash[%d] = {\n' % len(data))
         for k in range(0, len(data), 16):
             f.write('    ' + ', '.join(str(x) for x in data[k:k + 16]) + ',\n')
+        f.write('};\n')
+        f.write('// the gain codebook (tetra_gain_cb of firmware-dv/baseband/tetra_acelp_tables_ram.c)\n'
+                'static const int16_t tetra_gain_flash[128] = {\n')
+        for k in range(0, 128, 16):
+            f.write('    ' + ', '.join(str(x) for x in g[k:k + 16]) + ',\n')
         f.write('};\n')

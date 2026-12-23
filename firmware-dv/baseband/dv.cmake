@@ -29,7 +29,7 @@ set(MODE_CPPSRC ${DV_DIR}/baseband/proc_tetra_dv.cpp ${DV_TETRA_C})
 set(MODE_INCDIR ${DV_DIR}/common ${DV_DIR}/baseband ${DV_NEO}/include ${DV_NEO}/src/internal ${DV_GEN})
 set(MODE_FLAGS "")
 DeclareTargets(PTDV tetra_dv)
-set_source_files_properties(${DV_DIR}/baseband/proc_tetra_dv.cpp PROPERTIES COMPILE_FLAGS "-Os -fcx-limited-range ${DV_TETRA_FLAGS}")
+set_source_files_properties(${DV_DIR}/baseband/proc_tetra_dv.cpp PROPERTIES COMPILE_FLAGS "-Os -flifetime-dse=1 -fcx-limited-range ${DV_TETRA_FLAGS}")
 set_source_files_properties(${DV_TETRA_C} PROPERTIES COMPILE_FLAGS
   "-std=gnu11 -Os -w -ffunction-sections -fdata-sections -D__thread= -DNDEBUG -I${DV_NEO}/include -I${DV_NEO}/src -I${DV_NEO}/src/internal -I${DV_GEN}")
 # an external app's M0 part and M4 image share the 40 KiB m4_code region (the packer checks the total): the
@@ -41,8 +41,10 @@ if(TETRA_FIRMWARE)
 else()
   target_link_libraries(baseband_tetra_dv.elf -Wl,--defsym=LD_M4_FLASH_LEN=38912)
   set_source_files_properties(${DV_DIR}/baseband/proc_tetra_dv.cpp PROPERTIES COMPILE_FLAGS
-    "-Os -fcx-limited-range -DTETRA_DV_NO_TEA=1 ${DV_TETRA_FLAGS}")
+    "-Os -flifetime-dse=1 -fcx-limited-range -DTETRA_DV_NO_TEA=1 ${DV_TETRA_FLAGS}")
 endif()
+# its byte tables in RAM, copied by the M0 (their 1.5 KB do not fit in the image)
+target_compile_definitions(baseband_tetra_dv.elf PRIVATE TETRA_TEA_RAM=1)
 
 ### Tetra DMO: TETRA direct mode receiver with voice (image PTDM, chosen from the TETRA screen)
 set(MODE_CPPSRC ${DV_DIR}/baseband/proc_tetra_dmo.cpp)

@@ -28,9 +28,12 @@ HackRF One (LPC4320) + PortaPack H2/H2+:
 | `common/tetra_voice.hpp` | Bursts and training sequences, BSCH (TN/FN/MN and cell), AACH, TCH/S traffic channels and frame stealing. |
 | `common/tetra_speech.hpp` | Speech channel decoder (deinterleaving, Viterbi, CRC), with the same results as the ETSI reference code. |
 | `common/tetra_mac.hpp` | Signalling: SCH/F, SCH/HD, STCH → MAC-RESOURCE → LLC/MLE/CMCE (D-SETUP, D-CONNECT, D-TX-GRANTED, D-RELEASE…), SYSINFO, neighbours (D-NWRK-BROADCAST), SDS and LIP positions. Usage marker → GSSI to filter by talkgroup. |
+| `common/tetra_dual.hpp` | Control and voice at once: one receiver alternates by timeslot between the call's carrier and the control one (TN1). |
+| `common/tetra_tone.hpp` | Speaker equalisation, automatic level per talker and limiter. |
+| `common/tetra_nettime.hpp` | Network time (D-NWRK-BROADCAST) → local date and time (used by the M0). |
 | `baseband/proc_tetra_dv.cpp` | Ties it together: baseband thread (demodulator, BSCH) and voice thread (signalling, channel decoding, mbelib-neo ACELP, interpolation to 24 kHz). Publishes its state in `common/tetra_status.hpp`. |
 
-Encrypted calls are detected, shown with a padlock and not played.
+Encrypted calls are detected and shown with a padlock; without the user's key they are not played.
 
 ### Direct mode (DMO, EN 300 396)
 
@@ -63,6 +66,8 @@ Encrypted calls are detected, shown with a padlock and not played.
 | `/TETRA/grupos.txt` | Talkgroup names, `GSSI=name` per line. |
 | `/TETRA/celulas.txt` | Names per location area, `LA=name` per line. |
 | `/TETRA/sds.txt`, `posiciones.txt`, `privadas.txt` | Log of SDS, LIP positions and private calls (rotated to `.old`). |
+| `/TETRA/viaje.txt` | Log of signal, cells and calls. |
+| `/TETRA/claves.txt` | The user's TEA keys. |
 | `/OSM/z/x/y.bmp` | Map tiles (16-bit BMP), generated with `tools/render_tiles.py` from OpenStreetMap data (Geofabrik). |
 
 ## Tools
@@ -70,6 +75,7 @@ Encrypted calls are detected, shown with a padlock and not played.
 - `tools/ppsd.py`: Mayhem's USB console (`get`, `put`, commands). Upload in 64 B chunks and do not touch the SD card
   from the device while writing over USB.
 - `tools/dbg_read.py`, `tetra_status_find.py`, `tetra_status_log.py`: read counters and the M4 state over the console.
+- `tools/check_m4_images.py`: checks that the M4 images fit once unpacked (called by the build).
 - `tools/tetra_lsp_bin.py`: generates the ACELP LSP tables from mbelib-neo.
 - `tools/tetra/pi4dqpsk_file.py` and `tools/tetra-kit/`: demodulate HackRF captures with the tetra-kit chain, and a
   frame stealing patch for tetra-kit and TetraLab.

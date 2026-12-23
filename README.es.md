@@ -42,12 +42,25 @@ barre el espectro en pasos de 12,5 kHz, así que también encuentra portadoras d
 Si la célula deja de oírse, o se sigue oyendo pero su señalización llega casi toda con errores durante 5 s, prueba
 primero las vecinas que mejor se oyeron y luego barre la banda.
 
+La célula se elige por nivel **y calidad**: una portadora fuerte que se lee mal no se queda con el receptor, y las que
+fallan al probarlas no se repiten durante 20 minutos. Está pensado para usarlo en un vehículo. Los cambios de célula,
+la señal y las llamadas quedan en `/TETRA/viaje.txt` de la SD (es un registro de actividad: bórralo si no lo quieres).
+
+Cuando la llamada va por otra portadora de la misma célula, a menos de unos 1,6 MHz, el receptor sigue leyendo también
+el canal de control. Si la red envía la hora, el reloj del aparato se pone solo, en hora local.
+
+## Sonido
+
+La voz se ecualiza para el altavoz pequeño del PortaPack (menos graves que lo hacen vibrar, más medios), con nivel
+automático por interlocutor y limitador, para que quien habla lejos del micro y quien habla pegado suenen parecido.
+
 ## Calibración de frecuencia
 
 El cristal del HackRF puede desviarse decenas de kHz y deriva con la temperatura. Cuando está en la portadora
 principal que anuncia la célula, con buena señal y sin llamada, mide su propio error con el AFC y corrige el reloj
 del HackRF poco a poco: cada 30 s mientras haya error y cada 5 minutos después. La corrección se guarda (la misma de
-Mayhem) y se ve en **INFO → CELULA**, junto al AFC.
+Mayhem) y se ve en **INFO → CELULA**, junto al AFC. Si el HackRF usa una referencia externa de 10 MHz (como la que
+aportan algunos PortaPack), la corrección no tiene efecto; tampoco suele hacer falta.
 
 ## Claves TEA
 

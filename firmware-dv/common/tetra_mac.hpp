@@ -57,6 +57,7 @@ public:
     uint8_t* t4 = m_t4;
     uint8_t* t3 = m_t3;
     const bool full = n == 432U;
+    m_second_stolen = false;
     tetra_deinterleave(t5, t4, n, full ? 103U : 101U);
     tetra_depuncture23(t4, t3, n);
     const unsigned nbits = full ? 288U : 144U;            // type-2: info + CRC 16 + tail 4
@@ -66,7 +67,6 @@ public:
     m_tn = tn; m_fn = fn; m_mn = mn;
     note_time(mn);
     m_ks_base = half ? 216U : 0U;
-    m_second_stolen = false;
     parse(nbits - 20U);
     return true;
   }
@@ -80,6 +80,14 @@ public:
     if (k != m_key) { m_key_bad = 0; m_key_wrong = false; m_ks_slot = 0; }
     if (cc != m_cc || rx_hz != m_rx_hz) m_ks_slot = 0;
     m_key = k; m_cc = (uint8_t)cc; m_rx_hz = rx_hz;
+  }
+  void forget_key() { m_key = nullptr; }                  // the keys changed: judged again by the next set_key
+  // another carrier: nothing half received goes on there. Another cell: its hyperframe comes with its SYSINFO (the old
+  // one's made wrong key streams, and a right key was judged wrong)
+  void retuned(bool new_cell)
+  {
+    m_frag_on = false;
+    if (new_cell) { m_hyper_ok = false; m_last_mn = 0; m_key_bad = 0; m_key_wrong = false; m_ks_slot = 0; }
   }
   bool key_wrong() const { return m_key_wrong; }
   uint32_t decrypted() const { return m_decrypted; }
@@ -132,22 +140,27 @@ public:
   // a carrier number of this cell as a frequency (band / offset of its SYSINFO), 0 = unknown
   uint32_t carrier_hz(unsigned carrier) const
   {
-    static const int32_t OFFSET_HZ[4] = {0, 6250, -6250, 12500};
-    if (m_band < 1U || m_band > 9U) return 0;
-    return m_band * 100000000U + carrier * 25000U + (uint32_t)OFFSET_HZ[m_offset & 3U];
+    return hz_of(m_band, carrier, m_offset);
   }
   // a neighbour's main carrier frequency (its own band / offset if sent, else the serving cell's), 0 = unknown
   uint32_t neighbour_hz(unsigned i) const
   {
-    static const int32_t OFFSET_HZ[4] = {0, 6250, -6250, 12500};
     const TetraNeighbour& c = m_nb[i];
-    const unsigned band = c.band ? c.band : m_band, off = c.band ? c.offset : m_offset;
-    if (band < 1U || band > 9U) return 0;
-    return band * 100000000U + c.carrier * 25000U + (uint32_t)OFFSET_HZ[off & 3U];
+    return c.band ? hz_of(c.band, c.carrier, c.offset) : carrier_hz(c.carrier);
   }
   uint16_t reselect_params() const { return m_resel; }
+  uint32_t net_time() const { return m_time; }
+  uint32_t net_zone() const { return m_zone; }
 
 private:
+  // band, carrier number and offset (SYSINFO) as a frequency, 0 = not a band
+  static __attribute__((noinline)) uint32_t hz_of(unsigned band, unsigned carrier, unsigned off)
+  {
+    static const int16_t OFFSET_HZ[4] = {0, 6250, -6250, 12500};
+    if (band < 1U || band > 9U) return 0;
+    return band * 100000000U + carrier * 25000U + (uint32_t)(int32_t)OFFSET_HZ[off & 3U];
+  }
+
   // the hyperframe goes on when the multiframe number wraps (60 -> 1); SYSINFO sets it again
   void note_time(uint8_t mn)
   {
@@ -164,13 +177,12 @@ private:
     (void)tn; (void)fn; (void)mn;
     return false;                                         // an external app: no room for the ciphers
 #endif
-    static const int32_t OFFSET_HZ[4] = {0, 6250, -6250, 12500};
     if (!m_key || m_key->alg == TETRA_TEA_NONE || !m_hyper_ok || !m_sysinfo || !tn || !fn || !mn) return false;
     const uint32_t slot = (uint32_t)tn | (uint32_t)fn << 3 | (uint32_t)mn << 8 | (uint32_t)m_hn << 14;
     if (slot == m_ks_slot) return true;
     unsigned cn = m_main_cn;
     if (m_rx_hz && m_band) {
-      const int32_t d = (int32_t)(m_rx_hz - m_band * 100000000U) - OFFSET_HZ[m_offset & 3U];
+      const int32_t d = (int32_t)(m_rx_hz - carrier_hz(0));
       if (d < 0) return false;
       cn = (unsigned)((d + 12500) / 25000);
     }
@@ -337,17 +349,15 @@ private:
       } else {
         // broadcast: SYSINFO (21.4.4.1) in a half-slot block (BNCH) gives the cell's main carrier
         if (type == 2U && nbits == 124U && val(p + 2, 2) == 0U) {
-          static const int32_t OFFSET_HZ[4] = {0, 6250, -6250, 12500};
           const unsigned carrier = val(p + 4, 12), band = val(p + 16, 4), off = val(p + 20, 2);
-          if (band >= 1U && band <= 9U) {
-            m_main_hz = band * 100000000U + carrier * 25000U + (uint32_t)OFFSET_HZ[off];
-            m_band = (uint8_t)band; m_offset = (uint8_t)off;
+          if (const uint32_t hz = hz_of(band, carrier, off)) {
+            m_main_hz = hz;
+            m_band = (uint8_t)band; m_offset = (uint8_t)off; m_main_cn = (uint16_t)carrier;
           }
           m_txpwr_max = (uint8_t)val(p + 28, 3);
           m_rxlev_min = (uint8_t)val(p + 31, 4);
           m_cck = val(p + 43, 1) != 0U;
           m_hyper_cck = (uint16_t)val(p + 44, 16);          // hyperframe number, or the cipher key identifier
-          if (band >= 1U && band <= 9U) m_main_cn = (uint16_t)carrier;
           if (!m_cck && m_mn) { m_hn = m_hyper_cck; m_last_mn = m_mn; m_hyper_ok = true; }
           m_opt_flag = (uint8_t)val(p + 60, 2);
           // flag 3: extended services broadcast, in sections (2 bits): section 0 has the security information
@@ -436,7 +446,10 @@ private:
     unsigned n = 0;
     TetraNeighbour nb[7];
     if (val(q++, 1)) {                                     // O-bit
-      if (q < end && val(q, 1)) q += 49U; else q += 1U;    // TETRA network time
+      if (q < end && val(q++, 1)) {                         // TETRA network time (tetra_nettime.hpp)
+        if (q + 48U <= end) { m_time = val(q, 24); m_zone = val(q + 24U, 24); }
+        q += 48U;
+      }
       if (q + 4U <= end && val(q, 1)) {
         n = val(q + 1, 3); q += 4U;
         static const uint8_t W[10] = {10, 10, 14, 14, 3, 4, 16, 12, 5, 6};
@@ -467,42 +480,43 @@ private:
   }
 
   const uint8_t* m_bits = m_t1;   // decrypt() writes m_t1 itself
-  uint8_t m_frag[1024] = {};
-  unsigned m_frag_len = 0;
-  bool m_frag_on = false;
-  uint8_t m_frag_tn = 0;
-  TetraResource m_frag_res = {};
-  TetraNeighbour m_nb[7] = {};
-  uint8_t m_nb_count = 0;
-  uint16_t m_resel = 0;
-  uint8_t m_band = 0, m_offset = 0;
-  uint32_t m_nwrk = 0;
+  uint8_t m_frag[1024] DV_ZERO;
+  unsigned m_frag_len DV_ZERO;
+  bool m_frag_on DV_ZERO;
+  uint8_t m_frag_tn DV_ZERO;
+  TetraResource m_frag_res DV_ZERO;
+  TetraNeighbour m_nb[7] DV_ZERO;
+  uint8_t m_nb_count DV_ZERO;
+  uint16_t m_resel DV_ZERO;
+  uint32_t m_time DV_ZERO, m_zone DV_ZERO;
+  uint8_t m_band DV_ZERO, m_offset DV_ZERO;
+  uint32_t m_nwrk DV_ZERO;
 
-  uint8_t m_t1[288] = {}, m_t4[432] = {}, m_t3[1152] = {};
-  uint16_t m_surv[288] = {};
-  Sink m_sink = nullptr;
-  void* m_ctx = nullptr;
-  uint32_t m_crc_good = 0, m_crc_bad = 0, m_res = 0, m_main_hz = 0, m_sysinfo = 0;
-  uint32_t m_res_enc = 0, m_res_clear = 0;
-  uint16_t m_la = 0, m_services = 0;
-  uint8_t m_rxlev_min = 0, m_txpwr_max = 0;
-  bool m_cck = false;
-  uint16_t m_hyper_cck = 0, m_subclass = 0;
-  uint8_t m_opt_flag = 0;
-  uint32_t m_opt_val = 0;
-  SdsFn m_sds = nullptr;
-  void* m_sds_ctx = nullptr;
-  uint8_t m_tn = 0, m_fn = 0, m_mn = 0;
-  bool m_second_stolen = false;
+  uint8_t m_t1[288] DV_ZERO, m_t4[432] DV_ZERO, m_t3[1152] DV_ZERO;
+  uint16_t m_surv[288] DV_ZERO;
+  Sink m_sink DV_ZERO;
+  void* m_ctx DV_ZERO;
+  uint32_t m_crc_good DV_ZERO, m_crc_bad DV_ZERO, m_res DV_ZERO, m_main_hz DV_ZERO, m_sysinfo DV_ZERO;
+  uint32_t m_res_enc DV_ZERO, m_res_clear DV_ZERO;
+  uint16_t m_la DV_ZERO, m_services DV_ZERO;
+  uint8_t m_rxlev_min DV_ZERO, m_txpwr_max DV_ZERO;
+  bool m_cck DV_ZERO;
+  uint16_t m_hyper_cck DV_ZERO, m_subclass DV_ZERO;
+  uint8_t m_opt_flag DV_ZERO;
+  uint32_t m_opt_val DV_ZERO;
+  SdsFn m_sds DV_ZERO;
+  void* m_sds_ctx DV_ZERO;
+  uint8_t m_tn DV_ZERO, m_fn DV_ZERO, m_mn DV_ZERO;
+  bool m_second_stolen DV_ZERO;
   // air interface encryption
   static constexpr uint8_t KEY_BAD = 12;
-  const tetra_key_t* m_key = nullptr;
-  uint8_t m_cc = 0, m_last_mn = 0, m_key_bad = 0;
-  uint32_t m_rx_hz = 0, m_ks_slot = 0, m_decrypted = 0;
-  uint16_t m_hn = 0, m_main_cn = 0;
-  unsigned m_ks_base = 0;
-  bool m_hyper_ok = false, m_key_wrong = false;
-  uint8_t m_ks[TETRA_KS_BYTES] = {};
+  const tetra_key_t* m_key DV_ZERO;
+  uint8_t m_cc DV_ZERO, m_last_mn DV_ZERO, m_key_bad DV_ZERO;
+  uint32_t m_rx_hz DV_ZERO, m_ks_slot DV_ZERO, m_decrypted DV_ZERO;
+  uint16_t m_hn DV_ZERO, m_main_cn DV_ZERO;
+  unsigned m_ks_base DV_ZERO;
+  bool m_hyper_ok DV_ZERO, m_key_wrong DV_ZERO;
+  uint8_t m_ks[TETRA_KS_BYTES] DV_ZERO;
 };
 
 }  // namespace dv

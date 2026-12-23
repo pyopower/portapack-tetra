@@ -43,35 +43,28 @@ inline void tetra_speech_decode(const uint8_t* in, bool stolen, uint8_t* out, ui
   uint8_t dec[184];
 
   // Viterbi: state = (u_k-1 .. u_k-4), u_k-1 as bit 3; register (u_k .. u_k-4), u_k as bit 4
-  static const uint8_t G[3] = {0x1F, 0x1B, 0x15};
+  // coded bits of each register value: bit j = parity of reg & G[j], G = {0x1F, 0x1B, 0x15}
+  static const uint8_t branch[32] = {0, 7, 3, 4, 5, 2, 6, 1, 3, 4, 0, 7, 6, 1, 5, 2, 7, 0, 4, 3, 2, 5, 1, 6, 4, 3, 7, 0, 1, 6, 2, 5};
+  static const uint8_t POP3[8] = {0, 1, 1, 2, 1, 2, 2, 3};
   static uint16_t surv[184];
   uint16_t metric[16], next[16];
   for (int st = 0; st < 16; st++) metric[st] = st ? 0x3FFF : 0;
   int pos = n0;
   for (int k = 0; k < steps; k++) {
-    uint8_t r[3], have[3];
+    uint8_t rx = 0, have;                               // received bits, and which were sent (bit j = c(j+1))
     if (k < n1) {                                       // class 1: c1, c2 on even positions of the period
       const int p = k & 7;
-      have[0] = 1; have[1] = (p & 1) == 0; have[2] = 0;
+      have = (p & 1) == 0 ? 3U : 1U;
     } else {                                            // class 2: c1, c2, c3 at positions 0 and 4 (0 if stolen)
       const int p = (k - n1) & 7;
-      have[0] = 1; have[1] = 1; have[2] = stolen ? (p == 0) : (p == 0 || p == 4);
+      have = (p == 0 || (!stolen && p == 4)) ? 7U : 3U;
     }
-    for (int j = 0; j < 3; j++) r[j] = have[j] ? s[pos++] : 0;
+    for (int j = 0; j < 3; j++) if ((have >> j) & 1U) rx |= (uint8_t)((s[pos++] & 1U) << j);
     uint16_t sv = 0;
     for (int ns = 0; ns < 16; ns++) {
-      const unsigned u = (ns >> 3) & 1U;
-      uint16_t best = 0xFFFF; unsigned bp = 0;
-      for (unsigned b = 0; b < 2; b++) {
-        const unsigned ps = ((ns << 1) & 0xEU) | b;
-        const unsigned reg = (u << 4) | ps;
-        uint16_t m = metric[ps];
-        for (int j = 0; j < 3; j++)
-          if (have[j]) m += ((fast_popcount32(reg & G[j]) & 1U) != r[j]);
-        if (m < best) { best = m; bp = b; }
-      }
-      next[ns] = best;
-      sv |= (uint16_t)(bp << ns);
+      const unsigned ps = (ns << 1) & 0xEU, reg = ((ns & 8U) << 1) | ps;
+      const uint16_t m0 = metric[ps] + POP3[(branch[reg] ^ rx) & have], m1 = metric[ps | 1U] + POP3[(branch[reg | 1U] ^ rx) & have];
+      if (m1 < m0) { next[ns] = m1; sv |= (uint16_t)(1U << ns); } else next[ns] = m0;
     }
     surv[k] = sv;
     for (int st = 0; st < 16; st++) metric[st] = next[st];

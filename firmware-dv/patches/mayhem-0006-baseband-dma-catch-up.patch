@@ -1,0 +1,61 @@
+diff --git a/firmware/baseband/baseband_dma.cpp b/firmware/baseband/baseband_dma.cpp
+index 825e89de..a3aa88e2 100644
+--- a/firmware/baseband/baseband_dma.cpp
++++ b/firmware/baseband/baseband_dma.cpp
+@@ -104,12 +104,21 @@ static constexpr auto& gpdma_channel_sgpio = gpdma::channels[portapack::sgpio_gp
+ 
+ static ThreadWait thread_wait;
+ 
++// Receiving: a block that took longer than the time of one is caught up with from the buffers after it (it was lost,
++// its interrupt found nobody waiting). Transmitting goes on as before
++static volatile int rx_next = 0;
++static volatile uint32_t rx_done = 0;
++static uint32_t rx_taken = 0;
++static bool rx_catch_up = false;
++
+ volatile uint32_t buffer_transfered = 0;
+ volatile uint32_t buffer_handled = 0;
+ 
+ static void transfer_complete() {
+     const auto next_lli_index = gpdma_channel_sgpio.next_lli() - &lli_loop[0];
+     buffer_transfered++;
++    rx_next = next_lli_index;
++    rx_done++;
+ #ifdef PRALINE
+     shared_memory.m4_dma_xfr_count++;  // Phase 0 instrumentation
+ #endif
+@@ -139,6 +148,8 @@ void configure(
+     baseband::sample_t* const buffer_base,
+     const baseband::Direction direction) {
+     const auto peripheral = reinterpret_cast<uint32_t>(&LPC_SGPIO->REG_SS[0]);
++    rx_catch_up = direction == baseband::Direction::Receive;
++    rx_taken = rx_done;
+     const auto control_value = control(direction, gpdma::buffer_words(transfer_bytes, 4));
+     for (size_t i = 0; i < lli_loop.size(); i++) {
+         const auto memory = reinterpret_cast<uint32_t>(&buffer_base[i * transfer_samples]);
+@@ -168,7 +179,24 @@ baseband::buffer_t wait_for_buffer() {
+     shared_memory.m4_dma_wait_count++;  // Phase 0 instrumentation
+ #endif
+ 
+-    const auto next_index = thread_wait.sleep();
++    int next_index;
++    if (rx_catch_up) {
++        next_index = rx_next;
++        // an interrupt between this test and the sleep: two blocks at the next one, none lost
++        if (rx_done == rx_taken && (next_index = thread_wait.sleep()) < 0) return {};
++        chSysLock();
++        next_index = rx_next;
++        uint32_t behind = rx_done - rx_taken;
++        chSysUnlock();
++        if (behind > 2) {                                // the third one back is about to be written over: lost
++            rx_taken += behind - 2;
++            behind = 2;
++        }
++        rx_taken++;
++        next_index = (next_index - (int)(behind - 1)) & transfers_mask;
++    } else {
++        next_index = thread_wait.sleep();
++    }
+     buffer_handled++;
+ 
+     auto buffer_missed = buffer_transfered - buffer_handled;

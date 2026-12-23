@@ -43,7 +43,7 @@ jobs:
           tar -xjf /tmp/tc.tar.bz2 -C toolchain
           test -x toolchain/$ARM_TC/bin/arm-none-eabi-gcc
 
-      - name: Setup (Mayhem patches, ACELP tables)
+      - name: Setup (Mayhem patches)
         run: firmware-dv/setup.sh
 
       - name: Build
@@ -66,7 +66,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
-            --notes "Firmware $GITHUB_REF_NAME. Flash it with https://pyopower.github.io/portapack-tetra/ or Utilities → Flash Utility. Read the legal notice in the README first. The firmware contains ETSI EN 300 395-2 codec tables (copyright ETSI)."
+            --notes "Firmware $GITHUB_REF_NAME. Flash it with https://pyopower.github.io/portapack-tetra/ or Utilities → Flash Utility. Read the legal notice in the README first. Voice needs ETSI's speech tables, not included: the web flasher puts them in from ETSI's free archive and also gives the filled .bin."
           gh release upload "$GITHUB_REF_NAME" "$NAME.bin" --clobber
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

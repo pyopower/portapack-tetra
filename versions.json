@@ -1,0 +1,13 @@
+[
+ {
+  "name": "portapack-tetra-v0.3.1",
+  "file": "portapack-tetra-v0.3.1.bin",
+  "date": "2026-12-23",
+  "commit": "8a53db1",
+  "stable": true,
+  "notes": "Versión v0.3.1. Las tablas de voz de ETSI se ponen en el paso 3.",
+  "notes_en": "Release v0.3.1. ETSI's voice tables are put in at step 3.",
+  "size": 1048576,
+  "sha256": "e2e90d905e585c2b2edde044bdb9f09b4baff1715b105c4fa9551cdc8b43c7cb"
+ }
+]

@@ -106,7 +106,7 @@ reales**: cualquier informe es bienvenido.
 ```bash
 git clone --recurse-submodules https://github.com/pyopower/portapack-tetra.git
 # compilador oficial que pide Mayhem (Arm GNU Toolchain 9-2019-q4-major) descomprimido en toolchain/, y lz4
-firmware-dv/setup.sh                        # aplica los parches a Mayhem y genera las tablas del ACELP (una vez)
+firmware-dv/setup.sh                        # aplica los parches a Mayhem (una vez)
 tools/fw_build_tetra.sh                     # → mayhem/build-tetra/firmware/portapack-mayhem-firmware.bin
 ```
 
@@ -115,6 +115,17 @@ Se graba como cualquier firmware de Mayhem: copiar el `.bin` a `/FIRMWARE` de la
 
 GitHub Actions lo compila en cada push (el `.bin` queda en los *artifacts* de la ejecución). Al subir una etiqueta
 `v*` crea además la release y publica la versión en el flasher web.
+
+## Tablas de voz
+
+La voz necesita las tablas del códec de ETSI, que **no van en el firmware** ni en este repositorio: cada uno las toma
+del [archivo gratuito de ETSI](https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/01.03.03_60/en_30039502v010303p0.zip). Sin ellas funciona todo lo demás y la pantalla avisa «Sin voz: faltan tablas».
+
+- **Con el flasher web**: descarga el `.zip` desde el enlace de la página y elígelo; las tablas se ponen en el firmware
+  en tu ordenador y el navegador las recuerda. También da el `.bin` ya relleno, para grabarlo desde la SD.
+- **Con el script**: `tools/tetra_tables.py en_30039502v010303p0.zip --image firmware.bin -o con-voz.bin`
+
+El firmware relleno es para tu aparato: no lo redistribuyas.
 
 ## Pruebas en el ordenador
 
@@ -134,9 +145,8 @@ GPL-3.0-or-later (usa mbelib-neo, que es GPL-3.0-or-later; Mayhem es GPL-2.0-or-
 [TETRA_crypto](https://github.com/MidnightBlueLabs/TETRA_crypto) de Midnight Blue, con licencia Apache-2.0.
 
 Las tablas del ACELP (*codebooks* LSP y de ganancia) son datos de ETSI EN 300 395-2 con copyright de ETSI y no
-están cubiertas por la GPL. Este repositorio no las incluye: `firmware-dv/setup.sh` las genera desde el submódulo
-mbelib-neo (ver su `LICENSES/LicenseRef-ETSI-EN-300-395-2-data.txt`). Si vas a distribuir el firmware ya compilado,
-ten en cuenta que las lleva dentro.
+están cubiertas por la GPL. Ni este repositorio ni el firmware publicado las incluyen: las pone cada usuario (ver
+«Tablas de voz»). El submódulo mbelib-neo trae las suyas en un fichero que aquí no se compila.
 
 Las teselas generadas con `tools/render_tiles.py` salen de datos de
 OpenStreetMap (© colaboradores de OpenStreetMap, ODbL).

@@ -32,6 +32,7 @@ extern "C" {
 extern int16_t tetra_lsp_cb1[256][3];
 extern int16_t tetra_lsp_cb2[512][3];
 extern int16_t tetra_lsp_cb3[512][4];
+extern int16_t tetra_gain_cb[64][2];
 }
 
 #include <array>
@@ -70,6 +71,7 @@ class TetraDmoProcessor : public BasebandProcessor {
         status.lsp_cb[0] = &tetra_lsp_cb1[0][0];
         status.lsp_cb[1] = &tetra_lsp_cb2[0][0];
         status.lsp_cb[2] = &tetra_lsp_cb3[0][0];
+        status.gain_cb = &tetra_gain_cb[0][0];
         *(volatile uint32_t*)0xE000EDFCU |= 1U << 24;      // CoreDebug DEMCR.TRCENA
         *(volatile uint32_t*)0xE0001000U |= 1U;            // DWT CYCCNTENA
         chBSemInit(&fifo_sem, TRUE);

@@ -2,7 +2,7 @@
  * Tetra DV view (M0). SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "ui_tetra_dv.hpp"
-#include "tetra_lsp_flash.hpp"
+#include "tetra_tables_room.hpp"
 #include "../../../../../firmware-dv/common/tetra_tea_tables.h"
 #include "../../../../../firmware-dv/common/tetra_nettime.hpp"
 #include <cstring>
@@ -231,7 +231,8 @@ void CallCard::paint(Painter& p) {
     }
     if (!m_.playing) {
         card(p, r, "LLAMADA");
-        text(p, x + 70, y + 30, "Sin llamadas", DIM, CARD);
+        if (tetra_tables::get()) text(p, x + 70, y + 30, "Sin llamadas", DIM, CARD);
+        else text(p, x + 18, y + 30, "Sin voz: faltan tablas", RED, CARD);
         small(p, x + 118 - (int)m_.filter_text.size() * 5 / 2, y + 52, m_.filter_text, DIM, CARD);
         return;
     }
@@ -1233,19 +1234,21 @@ int TetraDvView::load_name_file(const std::filesystem::path& path, GroupName* ou
     return n_out;
 }
 
-// the ACELP codebooks from the SD card into the M4's RAM (once)
-void TetraDvView::load_lsp(tetra_dv_status_t& s) {
-    // from the firmware (no SD card needed): 1536, 3072 and 4096 bytes
+// the speech codebooks from the firmware's room into the M4's RAM (once); false: the user has not put them in
+static bool copy_tables(int16_t* const lsp[3], int16_t* gain) {
     static const uint32_t sizes[3] = {768, 1536, 2048};
-    const int16_t* src = tetra_lsp_flash;
-    for (int t = 0; t < 3; t++) {
-        std::memcpy(s.lsp_cb[t], src, sizes[t] * sizeof(int16_t));
-        src += sizes[t];
-    }
-    std::memcpy(s.gain_cb, tetra_gain_flash, sizeof(tetra_gain_flash));
+    const int16_t* src = tetra_tables::get();
+    if (!src) return false;
+    for (int t = 0; t < 3; t++) { std::memcpy(lsp[t], src, sizes[t] * sizeof(int16_t)); src += sizes[t]; }
+    std::memcpy(gain, src, tetra_tables::GAIN * sizeof(int16_t));
+    return true;
+}
+
+void TetraDvView::load_lsp(tetra_dv_status_t& s) {
+    const bool ok = copy_tables(s.lsp_cb, s.gain_cb);
     if (s.tea_tab) std::memcpy(s.tea_tab, tetra_tea_tables, sizeof(tetra_tea_tables));   // and the ciphers' tables
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    s.lsp_loaded = 1;
+    s.lsp_loaded = ok ? 1 : 2;
 }
 
 // a talker heard in a chosen group, most recent first
@@ -2201,7 +2204,6 @@ void TetraDvView::on_status(tetra_dv_status_t& s) {
     }
     log_private(s);
     fill_info(s);
-    if (s.lsp_loaded == 2) { model_.searching = false; model_.mcc = model_.mnc = 0; model_.search_text = "Falta " TETRA_DV_LSP_FILE; }
     update_cards();
 }
 
@@ -2273,7 +2275,7 @@ void DmoCall::paint(Painter& p) {
     }
     if (!m_.in_call) {
         card(p, r, "LLAMADA");
-        text(p, x + 62, y + 34, m_.tracking ? "Canal libre" : "Sin llamadas", DIM, CARD);
+        text(p, x + 62, y + 34, !tetra_tables::get() ? "Sin voz: faltan tablas" : m_.tracking ? "Canal libre" : "Sin llamadas", DIM, CARD);
         small(p, x + 30, y + 58, "Terminales en directo, repetidor o pasarela", DIM, CARD);
         return;
     }
@@ -2504,10 +2506,9 @@ void TetraDmoView::on_status(tetra_dmo_status_t& s) {
         s.retune_seq = retune_seq_;
     }
     if (s.lsp_loaded == 0) {
-        static const uint32_t sizes[3] = {768, 1536, 2048};
-        const int16_t* src = tetra_lsp_flash;
-        for (int t = 0; t < 3; t++) { std::memcpy(s.lsp_cb[t], src, sizes[t] * sizeof(int16_t)); src += sizes[t]; }
-        s.lsp_loaded = 1;
+        const bool ok = copy_tables(s.lsp_cb, s.gain_cb);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        s.lsp_loaded = ok ? 1 : 2;
     }
     if (!rings_set_) { ev_r_ = s.ev_w; sds_r_ = s.sds_w; rings_set_ = true; }
     if (s.ev_w - ev_r_ > 8U) ev_r_ = s.ev_w - 8U;

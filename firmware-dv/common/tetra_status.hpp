@@ -6,7 +6,6 @@
 #include <cstdint>
 
 #define TETRA_DV_MAGIC 0x54445637U   // "TDV7"
-#define TETRA_DV_LSP_FILE "/TETRA/acelp_lsp.bin"
 
 struct tetra_dv_status_t {
     uint32_t magic;
@@ -28,10 +27,10 @@ struct tetra_dv_status_t {
     uint32_t active_gssi[8];   // group of each markers_active entry, 0 = not known
     uint32_t sig_good, sig_bad, sig_dropped;   // signalling blocks: CRC good / bad, not decoded (voice thread busy)
 
-    // ACELP LSP codebooks (8704 bytes, int16): the M0 copies TETRA_DV_LSP_FILE from the SD card to these three
+    // ACELP LSP codebooks (8704 bytes, int16): the M0 copies them from the firmware's room to these three
     // tables (1536, 3072 and 4096 bytes), then sets lsp_loaded
     int16_t* lsp_cb[3];
-    volatile uint8_t lsp_loaded;   // M0 -> M4: 0 not yet, 1 loaded, 2 file missing or short
+    volatile uint8_t lsp_loaded;   // M0 -> M4: 0 not yet, 1 loaded, 2 not in the firmware (no voice)
     volatile uint32_t filter_gssi[8]; // M0 -> M4: follow only calls of these groups (all 0 = any clear call)
     volatile uint32_t retune_seq;  // M0 -> M4: incremented after a frequency change (cell search): resynchronise
     volatile float chan_power;     // mean power of the 48 kHz channel, ~3 ms time constant (linear, for the search)

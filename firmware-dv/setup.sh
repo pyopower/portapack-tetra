@@ -8,9 +8,6 @@ TC=$ROOT/toolchain/gcc-arm-none-eabi-9-2019-q4-major/bin
 for p in "$ROOT"/firmware-dv/patches/mayhem-*.patch; do
   git -C "$ROOT/mayhem" apply --check "$p" 2>/dev/null && git -C "$ROOT/mayhem" apply "$p" || echo "ya aplicado: $(basename "$p")"
 done
-# ACELP codebooks (ETSI data, not kept in this repository): generated from the mbelib-neo submodule
-python3 "$ROOT/tools/tetra_lsp_bin.py" "$ROOT/firmware-dv/sdcard/TETRA/acelp_lsp.bin" \
-  "$ROOT/firmware-dv/baseband/tetra_acelp_tables_ram.c" "$ROOT/firmware-dv/application/tetra_dv/tetra_lsp_flash.hpp"
 # external apps live in firmware-dv/application and are linked into Mayhem's external/ folder
 for app in tetra_dv; do
   ln -sfn ../../../../firmware-dv/application/$app "$ROOT/mayhem/firmware/application/external/$app"

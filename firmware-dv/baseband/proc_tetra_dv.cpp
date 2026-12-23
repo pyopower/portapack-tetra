@@ -263,7 +263,7 @@ class TetraDvProcessor : public BasebandProcessor {
 #if TETRA_DV_NO_TEA
         return nullptr;
 #endif
-        if (status.lsp_loaded != 1U) return nullptr;             // nor the ciphers' tables yet
+        if (!status.lsp_loaded) return nullptr;                  // nor the ciphers' tables yet
         if (status.keys_seq != keys_seen) {
             keys_seen = status.keys_seq;
             mac.forget_key();

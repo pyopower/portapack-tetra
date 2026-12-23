@@ -12,4 +12,6 @@ cd "$ROOT/mayhem/build-tetra"
 cmake -DTETRA_FIRMWARE=ON -DDV_TETRA_FLAGS="${DV_TETRA_FLAGS}" .. > cmake_fw.log 2>&1
 nice ninja -j"$(nproc)" ${1:-firmware} > fw_build.log 2>&1 || { grep -E "error|does not fit|FAILED|overflow" fw_build.log | head -20; exit 1; }
 [ -n "$1" ] || python3 "$ROOT/tools/check_m4_images.py" firmware/portapack-mayhem-firmware.bin || { echo 'an M4 image does not fit: NOT to be flashed'; exit 1; }
+# ETSI's speech tables are the user's to put in: no build has them (GitHub Actions publishes this file)
+[ -n "$1" ] || python3 "$ROOT/tools/tetra_tables.py" --check-empty firmware/portapack-mayhem-firmware.bin
 ls -la firmware/portapack-mayhem-firmware.bin

@@ -76,7 +76,8 @@ Encrypted calls are detected and shown with a padlock; without the user's key th
   from the device while writing over USB.
 - `tools/dbg_read.py`, `tetra_status_find.py`, `tetra_status_log.py`: read counters and the M4 state over the console.
 - `tools/check_m4_images.py`: checks that the M4 images fit once unpacked (called by the build).
-- `tools/tetra_lsp_bin.py`: generates the ACELP LSP tables from mbelib-neo.
+- `tools/tetra_tables.py`: puts ETSI's speech tables into the firmware's room (`application/tetra_dv/tetra_tables_room.hpp`);
+  `webflasher/tables.js` does the same in the browser. The M0 copies them to the M4's RAM at start.
 - `tools/tetra/pi4dqpsk_file.py` and `tools/tetra-kit/`: demodulate HackRF captures with the tetra-kit chain, and a
   frame stealing patch for tetra-kit and TetraLab.
 - `tetra-host/`: validation on a PC with captures (HackRF I/Q or tetra-kit bits).

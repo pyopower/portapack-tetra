@@ -43,7 +43,7 @@
 </head>
 <body>
 <main>
-  <div class="lang"><button id="lang-en" onclick="setLang('en')">English</button><button id="lang-es" onclick="setLang('es')">Español</button></div>
+  <div class="lang"><button id="lang-en" >English</button><button id="lang-es" >Español</button></div>
   <h1 data-t="title"></h1>
   <p class="sub" data-t="sub"></p>
 
@@ -81,6 +81,19 @@
     <input type="file" id="fileLocal" accept=".bin" style="display:none; margin-top:8px">
   </div>
 
+  <div class="card" id="voice">
+    <h2 data-t="vH"></h2>
+    <p id="vState"></p>
+    <div id="vGet">
+      <p data-t="vP"></p>
+      <p><a id="vLink" target="_blank" rel="noopener" data-t="vLink"></a></p>
+      <label><span data-t="vPick"></span><input type="file" id="fileEtsi" accept=".zip" style="margin-top:6px"></label>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="btnSave" data-t="vSave"></button><button id="btnForget" data-t="vForget"></button>
+    </div>
+  </div>
+
   <div class="card">
     <h2 data-t="s3H"></h2>
     <p data-t="s3P"></p>
@@ -102,8 +115,8 @@
   <footer><a href="https://github.com/pyopower/portapack-tetra">github.com/pyopower/portapack-tetra</a> · GPL-3.0-or-later</footer>
 </main>
 
-<script>
-"use strict";
+<script type="module">
+import { URL_ETSI, fill, fromArchive, room, sha256, whole } from "./tables.js";
 const $ = (id) => document.getElementById(id);
 const log = (s) => { const l = $("log"); l.textContent += s + "\n"; l.scrollTop = l.scrollHeight; };
 const enc = new TextEncoder(), dec = new TextDecoder("latin1");
@@ -118,9 +131,9 @@ const T = {
     nsP: "This browser has no Web Serial. Open the page in desktop Chrome or Edge.",
     legalH: "Before you start",
     legal1: "Listening to communications not addressed to you, or disclosing or using their content, may be a crime depending on your country. Check your local law: you alone are responsible for how you use it.",
-    legal2: "Receive only. It does not decrypt: encrypted calls are detected and not played.",
+    legal2: "It only decrypts with a key of your own that you type in; without it, encrypted calls are shown and not played. It neither finds nor guesses keys.",
     legal3: "Provided as is, without warranty. Flashing a custom firmware is at your own risk; keep a copy of your current firmware (for example a Mayhem release .bin).",
-    legal4: "Not affiliated with ETSI, TETRA equipment manufacturers, network operators or the Mayhem project. The firmware contains ETSI EN 300 395-2 codec tables (copyright ETSI).",
+    legal4: "Not affiliated with ETSI, TETRA equipment manufacturers, network operators or the Mayhem project. ETSI's speech tables (EN 300 395-2) are not included: you get them from ETSI.",
     legalOk: "I have read and accept this",
     s1H: "1 · Connect",
     s1P: "Turn the PortaPack on (with whatever firmware it has, Mayhem or TETRA) and plug it into this PC over USB.",
@@ -129,7 +142,14 @@ const T = {
     s2H: "2 · Version",
     loading: "loading…", stable: "stable", testing: "testing", noVersions: "could not load versions.json",
     useLocal: "Use a .bin file from this PC (for example a Mayhem release, to go back)",
-    s3H: "3 · Flash",
+    vH: "3 · Voice tables (ETSI)",
+    vP: "Voice needs ETSI's speech tables, which cannot come with the firmware. Download the archive from ETSI (free, 0.8 MB; read its terms there) and choose it here. This page puts the tables into the firmware on this computer: nothing is uploaded. This browser remembers them, so it is only once.",
+    vLink: "Download the archive from ETSI (.zip)", vPick: "Choose the downloaded .zip:",
+    vHave: "Tables ready: the firmware will have voice.", vMissing: "Without the tables: everything works except voice.",
+    vNoRoom: "This file does not need them (or already has them).",
+    vSave: "Download .bin with the tables", vForget: "Forget the tables", vBad: "that is not the ETSI archive expected (EN 300 395-2 V1.3.1 or V1.3.3)",
+    vFilled: "voice tables put into the firmware", vNoVoice: "The voice tables are missing: the PortaPack will NOT play any voice. Go on without voice?",
+    s3H: "4 · Flash",
     s3P: "The firmware is uploaded to the SD card (/FIRMWARE), checked by reading it back, and flashed. It takes a few minutes.",
     flash: "Flash",
     doneH: "Flashing in progress",
@@ -153,9 +173,9 @@ const T = {
     nsP: "Este navegador no tiene Web Serial. Abre la página en Chrome o Edge de escritorio.",
     legalH: "Antes de empezar",
     legal1: "Escuchar comunicaciones que no van dirigidas a ti, o difundir o aprovechar su contenido, puede ser delito según el país. Infórmate de la ley de tu país: la responsabilidad del uso es solo tuya.",
-    legal2: "Solo recibe. No descifra: las llamadas cifradas se detectan y no se reproducen.",
+    legal2: "Solo descifra con una clave que tengas tú y metas tú; sin ella, las llamadas cifradas se señalan y no se reproducen. No busca ni adivina claves.",
     legal3: "Se ofrece tal cual, sin garantía. Grabar un firmware propio lo haces bajo tu responsabilidad; guarda antes una copia del que tengas (por ejemplo el .bin de una versión de Mayhem).",
-    legal4: "Sin relación con ETSI, con los fabricantes de equipos TETRA, con los operadores de red ni con el proyecto Mayhem. El firmware lleva tablas del códec de ETSI EN 300 395-2 (copyright ETSI).",
+    legal4: "Sin relación con ETSI, con los fabricantes de equipos TETRA, con los operadores de red ni con el proyecto Mayhem. Las tablas de voz de ETSI (EN 300 395-2) no van incluidas: las obtienes tú de ETSI.",
     legalOk: "Lo he leído y lo acepto",
     s1H: "1 · Conectar",
     s1P: "Enciende el PortaPack (con el firmware que tenga, Mayhem o TETRA) y conéctalo por USB a este PC.",
@@ -164,7 +184,14 @@ const T = {
     s2H: "2 · Versión",
     loading: "cargando…", stable: "estable", testing: "pruebas", noVersions: "no se pudo cargar versions.json",
     useLocal: "Usar un fichero .bin de este PC (por ejemplo una versión de Mayhem, para volver atrás)",
-    s3H: "3 · Grabar",
+    vH: "3 · Tablas de voz (ETSI)",
+    vP: "La voz necesita las tablas del códec de ETSI, que no pueden ir con el firmware. Descarga el archivo de ETSI (gratis, 0,8 MB; lee allí sus condiciones) y elígelo aquí. Esta página pone las tablas en el firmware en tu ordenador: no se sube nada. El navegador las recuerda, así que es solo una vez.",
+    vLink: "Descargar el archivo de ETSI (.zip)", vPick: "Elige el .zip descargado:",
+    vHave: "Tablas listas: el firmware tendrá voz.", vMissing: "Sin las tablas funciona todo menos la voz.",
+    vNoRoom: "Este fichero no las necesita (o ya las lleva).",
+    vSave: "Descargar el .bin con las tablas", vForget: "Olvidar las tablas", vBad: "ese no es el archivo de ETSI esperado (EN 300 395-2 V1.3.1 o V1.3.3)",
+    vFilled: "tablas de voz puestas en el firmware", vNoVoice: "Faltan las tablas de voz: el PortaPack NO reproducirá ninguna voz. ¿Seguir sin voz?",
+    s3H: "4 · Grabar",
     s3P: "Se sube el firmware a la SD (/FIRMWARE), se comprueba leyéndolo de vuelta y se graba. Tarda unos minutos.",
     flash: "Grabar",
     doneH: "Grabación en marcha",
@@ -189,6 +216,7 @@ function setLang(l) {
   document.querySelectorAll("[data-t]").forEach(e => { e.textContent = t(e.dataset.t); });
   $("lang-en").className = l === "en" ? "on" : ""; $("lang-es").className = l === "es" ? "on" : "";
   document.title = t("title");
+  showVoice();
   fillVersions();
 }
 
@@ -286,9 +314,40 @@ class Shell {
 let shell = null, versions = null;
 const setStep = (s) => { $("stepTxt").textContent = s; log(s); };
 const setProg = (v) => { $("prog").value = v; };
-async function sha256hex(data) {
-  const h = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, "0")).join("");
+// ETSI's tables, kept in this browser only
+function savedTables() {
+  try {
+    const b = Uint8Array.from(atob(localStorage.getItem("etsi-tables") || ""), c => c.charCodeAt(0));
+    return whole(b) ? b : null;
+  } catch (e) { return null; }
+}
+let tables = savedTables();
+function showVoice() {
+  $("vLink").href = URL_ETSI;
+  $("vState").textContent = t(tables ? "vHave" : "vMissing"); $("vState").className = tables ? "" : "warn";
+  $("vGet").style.display = tables ? "none" : ""; $("btnForget").style.display = tables ? "" : "none";
+  $("btnSave").disabled = !tables;
+}
+// the chosen firmware, checked, and with the tables when it has room for them
+async function getFirmware() {
+  let name, data;
+  if ($("chkLocal").checked) {
+    const f = $("fileLocal").files[0];
+    if (!f) throw new Error(t("useLocal"));
+    name = f.name.replace(/[^A-Za-z0-9._-]/g, "_");
+    data = new Uint8Array(await f.arrayBuffer());
+  } else {
+    const v = versions[$("selVersion").value];
+    name = v.file;
+    setStep(t("dl") + v.file + "…");
+    data = new Uint8Array(await (await fetch("fw/" + v.file, { cache: "no-store" })).arrayBuffer());
+    if (await sha256(data) !== v.sha256) throw new Error(t("eSha"));
+    log(t("shaOk"));
+  }
+  if (data.length !== FW_SIZE) throw new Error(t("size") + data.length + t("eSize"));
+  const r = room(data), missing = !!r && !r.filled && !tables;
+  if (r && !r.filled && tables) { data = fill(data, tables); log(t("vFilled")); }
+  return { name, data, missing, room: !!r };
 }
 function canFlash() {
   const src = $("chkLocal").checked ? $("fileLocal").files.length : (versions && versions.length);
@@ -306,6 +365,31 @@ function fillVersions() {
   if (sel && versions[sel]) $("selVersion").value = sel;
   showNotes();
 }
+
+$("lang-en").onclick = () => setLang("en"); $("lang-es").onclick = () => setLang("es");
+$("fileEtsi").onchange = async () => {
+  const f = $("fileEtsi").files[0];
+  if (!f) return;
+  try {
+    const b = await fromArchive(new Uint8Array(await f.arrayBuffer()));
+    if (!b) throw new Error(t("vBad"));
+    tables = b;
+    try { localStorage.setItem("etsi-tables", btoa(String.fromCharCode(...b))); } catch (e) { /* only for this visit */ }
+    showVoice();
+  } catch (e) { $("vState").textContent = t("err") + e.message; $("vState").className = "warn"; }
+  $("fileEtsi").value = "";
+};
+$("btnForget").onclick = () => { tables = null; localStorage.removeItem("etsi-tables"); showVoice(); };
+$("btnSave").onclick = async () => {
+  try {
+    const { name, data, room } = await getFirmware();
+    if (!room) { setStep(t("vNoRoom")); return; }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+    a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    setStep(name);
+  } catch (e) { setStep(t("err") + e.message); }
+};
 
 if (!("serial" in navigator)) { $("nosupport").style.display = ""; $("btnConnect").disabled = true; }
 setLang(lang);
@@ -335,22 +419,10 @@ $("btnConnect").onclick = async () => {
 };
 
 $("btnFlash").onclick = async () => {
-  let name, data;
   try {
     $("btnFlash").disabled = true; $("btnConnect").disabled = true; setProg(0);
-    if ($("chkLocal").checked) {
-      const f = $("fileLocal").files[0];
-      name = f.name.replace(/[^A-Za-z0-9._-]/g, "_");
-      data = new Uint8Array(await f.arrayBuffer());
-    } else {
-      const v = versions[$("selVersion").value];
-      name = v.file;
-      setStep(t("dl") + v.file + "…");
-      data = new Uint8Array(await (await fetch("fw/" + v.file, { cache: "no-store" })).arrayBuffer());
-      if (await sha256hex(data) !== v.sha256) throw new Error(t("eSha"));
-      log(t("shaOk"));
-    }
-    if (data.length !== FW_SIZE) throw new Error(t("size") + data.length + t("eSize"));
+    const { name, data, missing } = await getFirmware();
+    if (missing && !confirm(t("vNoVoice"))) { setStep(t("cancelled")); $("btnConnect").disabled = false; canFlash(); return; }
     if (!confirm(t("confirm", { name }))) { setStep(t("cancelled")); $("btnConnect").disabled = false; canFlash(); return; }
 
     const path = "/FIRMWARE/" + name;

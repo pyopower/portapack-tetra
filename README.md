@@ -107,7 +107,7 @@ reports are welcome.
 ```bash
 git clone --recurse-submodules https://github.com/pyopower/portapack-tetra.git
 # the official compiler Mayhem requires (Arm GNU Toolchain 9-2019-q4-major) unpacked in toolchain/, and lz4
-firmware-dv/setup.sh                        # applies the Mayhem patches and generates the ACELP tables (once)
+firmware-dv/setup.sh                        # applies the Mayhem patches (once)
 tools/fw_build_tetra.sh                     # → mayhem/build-tetra/firmware/portapack-mayhem-firmware.bin
 ```
 
@@ -117,6 +117,17 @@ To go back, do the same with a Mayhem `.bin`.
 
 GitHub Actions builds it on every push (the `.bin` is in the run's artifacts). Pushing a tag `v*` also creates the
 release and publishes the version in the web flasher.
+
+## Voice tables
+
+Voice needs the tables of ETSI's codec, which are **not in the firmware** nor in this repository: each user takes them
+from [ETSI's free archive](https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/01.03.03_60/en_30039502v010303p0.zip). Without them everything else works and the screen says "Sin voz: faltan tablas".
+
+- **With the web flasher**: download the `.zip` from the page's link and choose it; the tables are put into the firmware
+  on your computer and the browser remembers them. It also gives the filled `.bin`, to flash it from the SD card.
+- **With the script**: `tools/tetra_tables.py en_30039502v010303p0.zip --image firmware.bin -o with-voice.bin`
+
+The filled firmware is for your own device: do not pass it on.
 
 ## Tests on a PC
 
@@ -136,7 +147,7 @@ GPL-3.0-or-later (it uses mbelib-neo, which is GPL-3.0-or-later; Mayhem is GPL-2
 [TETRA_crypto](https://github.com/MidnightBlueLabs/TETRA_crypto), Apache-2.0.
 
 The ACELP tables (LSP and gain codebooks) are ETSI EN 300 395-2 data, copyright ETSI, and are not covered by the
-GPL. This repository does not include them: `firmware-dv/setup.sh` generates them from the mbelib-neo submodule (see
-its `LICENSES/LicenseRef-ETSI-EN-300-395-2-data.txt`). A compiled firmware does contain them.
+GPL. Neither this repository nor the published firmware includes them: each user puts them in (see "Voice tables").
+The mbelib-neo submodule has its own in a file that is not built here.
 
 Map tiles generated with `tools/render_tiles.py` come from OpenStreetMap data (© OpenStreetMap contributors, ODbL).

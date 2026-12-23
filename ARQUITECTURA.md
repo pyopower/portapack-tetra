@@ -76,7 +76,8 @@ Las llamadas cifradas se detectan y se señalan con un candado; sin la clave del
   aparato mientras se escribe por USB.
 - `tools/dbg_read.py`, `tetra_status_find.py`, `tetra_status_log.py`: leer contadores y el estado del M4 por la consola.
 - `tools/check_m4_images.py`: comprueba que las imágenes del M4 caben al descomprimirse (lo llama la compilación).
-- `tools/tetra_lsp_bin.py`: genera las tablas LSP del ACELP desde mbelib-neo.
+- `tools/tetra_tables.py`: pone las tablas de voz de ETSI en el hueco del firmware (`application/tetra_dv/tetra_tables_room.hpp`);
+  `webflasher/tables.js` hace lo mismo en el navegador. El M0 las copia a la RAM del M4 al arrancar.
 - `tools/tetra/pi4dqpsk_file.py` y `tools/tetra-kit/`: demodular capturas del HackRF con la cadena de tetra-kit y
   parche de robo de trama para tetra-kit y TetraLab.
 - `tetra-host/`: validación en el ordenador con capturas (I/Q del HackRF o bits de tetra-kit).

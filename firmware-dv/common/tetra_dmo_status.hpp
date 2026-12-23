@@ -11,7 +11,8 @@ struct tetra_dmo_status_t {
     uint32_t seq;
     // ACELP LSP codebooks: the M0 copies them in (as for the network mode), then sets lsp_loaded
     int16_t* lsp_cb[3];
-    volatile uint8_t lsp_loaded;   // M0 -> M4: 0 not yet, 1 loaded
+    int16_t* gain_cb;
+    volatile uint8_t lsp_loaded;   // M0 -> M4: 0 not yet, 1 loaded, 2 not in the firmware (no voice)
     volatile uint32_t retune_seq;  // M0 -> M4: incremented after a frequency change: start over
     volatile uint8_t enc_play;     // M0 -> M4: reserved (encrypted calls are never played)
 

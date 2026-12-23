@@ -21,13 +21,14 @@ if [ -z "$DEST" ]; then
   fi
 fi
 mkdir -p "$DEST/fw"
-install -m 644 "$HERE/index.html" "$DEST/index.html"
+install -m 644 "$HERE/index.html" "$HERE/tables.js" "$DEST/"
 touch "$DEST/.nojekyll"
 MSG="flasher: page"
 if [ "$1" != "--page" ]; then
   NAME=$1; NOTES=$2; NOTES_EN=$3; STABLE=${4:-}; BIN=${5:-$ROOT/mayhem/build-tetra/firmware/portapack-mayhem-firmware.bin}
   [ -n "$NAME" ] && [ -n "$NOTES" ] && [ -n "$NOTES_EN" ] || { echo "uso: publish.sh NAME \"notas\" \"notes\" [stable] [file.bin]"; exit 1; }
   [ "$(stat -c %s "$BIN")" = 1048576 ] || { echo "$BIN no mide 1 MB"; exit 1; }
+  python3 "$ROOT/tools/tetra_tables.py" --check-empty "$BIN"   # ETSI's tables must not be published
   install -m 644 "$BIN" "$DEST/fw/$NAME.bin"
   COMMIT=$(git -C "$ROOT" rev-parse --short HEAD)
   python3 - "$DEST" "$NAME" "$NOTES" "$NOTES_EN" "$STABLE" "$COMMIT" <<'PY'

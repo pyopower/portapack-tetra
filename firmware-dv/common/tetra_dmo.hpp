@@ -147,17 +147,14 @@ private:
   {
     const unsigned a = n == 120U ? 11U : n == 216U ? 101U : 103U;
     const unsigned nbits = n * 2U / 3U;              // type-2: info + 16 CRC + 4 tail
-    tetra_deinterleave(t5, m_t4, n, a);
-    tetra_depuncture23(m_t4, m_t3, n);
-    tetra_viterbi1614(m_t3, nbits, m_t1, m_surv);
+    tetra_decode23(t5, n, a, m_t1, m_surv);
     if (!tetra_crc16_ok(m_t1, nbits - 4U)) { m_crc_bad++; return false; }
     m_crc_good++;
     return true;
   }
-  static uint8_t bit_of(const TetraBurst& b, unsigned pos) { return (uint8_t)((b.dibits[pos >> 1] >> (1U - (pos & 1U))) & 1U); }
   void take(const TetraBurst& b, unsigned pos, unsigned n, const uint8_t* seq, uint8_t* out)
   {
-    for (unsigned i = 0; i < n; i++) out[i] = bit_of(b, pos + i) ^ seq[i];
+    for (unsigned i = 0; i < n; i++) out[i] = tetra_soft_bit(b.dibits[(pos + i) >> 1], (pos + i) & 1U) ^ seq[i];
   }
   void set_dcc(uint32_t ckey, uint32_t src)
   {
@@ -541,7 +538,7 @@ private:
   static constexpr unsigned FRAG_MAX = 1200U;       // bits of a fragmented message (a 140-character text fits)
 
   uint8_t m_seq0[432] = {}, m_seq[432] = {}, m_frag_seq[432] = {};
-  uint8_t m_t4[432] = {}, m_t3[1152] = {}, m_t1[288] = {};
+  uint8_t m_t1[288] = {};
   uint16_t m_surv[288] = {};
   uint8_t m_pdu[FRAG_MAX] = {}, m_frag[FRAG_MAX] = {};
   unsigned m_pdu_len = 0;

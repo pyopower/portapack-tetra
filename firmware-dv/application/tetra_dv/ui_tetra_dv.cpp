@@ -476,7 +476,7 @@ TetraInfoView::TetraInfoView(NavigationView& nav, const TetraInfo& info, uint8_t
     // map filter: all, the marked groups, or one of them
     {
         OptionsField::options_t opts{{"todos", 0}, {"mis grupos", 1}};
-        for (int k = 0; k < 32; k++)
+        for (int k = 0; k < MAX_GROUPS; k++)
             if (info.chosen[k]) opts.emplace_back("grupo " + to_string_dec_uint(info.chosen[k]), (int32_t)info.chosen[k]);
         field_map.set_options(opts);
         // as left (a group no longer marked: all)
@@ -507,7 +507,7 @@ bool TetraInfoView::shown(uint32_t issi) const {
     const uint32_t g = info_.group_of(issi);
     if (!g) return false;
     if (map_filter_ == 1) {
-        for (int k = 0; k < 32; k++) if (info_.chosen[k] == g) return true;
+        for (int k = 0; k < MAX_GROUPS; k++) if (info_.chosen[k] == g) return true;
         return false;
     }
     return g == (uint32_t)map_filter_;
@@ -660,12 +660,12 @@ void TetraGroupsView::finish(bool all) {
 // ---------------------------------------------------------------------------------------------------------------
 // Settings screen
 
-TetraSettingsView::TetraSettingsView(NavigationView& nav, bool auto_search, uint32_t lo, uint32_t hi,
-                                     uint8_t* priv_mode, uint8_t* wake, std::function<void(bool, uint32_t, uint32_t)> on_done,
+TetraSettingsView::TetraSettingsView(NavigationView& nav, uint8_t cell_mode, uint32_t lo, uint32_t hi,
+                                     uint8_t* priv_mode, uint8_t* wake, std::function<void(uint8_t, uint32_t, uint32_t)> on_done,
                                      std::function<void()> on_dmo, uint8_t* orient, std::function<void()> on_keys)
     : nav_{nav}, on_done_{on_done}, on_dmo_{on_dmo}, on_keys_{on_keys} {
     add_children({&text_amp, &text_lna, &text_vga, &text_band, &text_to, &text_mhz, &field_rf_amp, &field_lna,
-                  &field_vga, &check_auto, &field_plan, &field_lo, &field_hi, &text_screen, &field_screen,
+                  &field_vga, &text_cell, &field_cell, &field_plan, &field_lo, &field_hi, &text_screen, &field_screen,
                   &text_bright, &text_priv, &field_priv, &text_wake, &field_wake, &button_ok});
     if (orient) {
         add_children({&text_orient, &field_orient});
@@ -696,7 +696,7 @@ TetraSettingsView::TetraSettingsView(NavigationView& nav, bool auto_search, uint
         } else
             add_child(&text_bright_fixed);
     }
-    check_auto.set_value(auto_search);
+    field_cell.set_by_value(cell_mode);
     field_lo.set_value(lo / 1000000);
     field_hi.set_value(hi / 1000000);
     // the plan entry matching the band, else "Personalizada"
@@ -737,7 +737,7 @@ TetraSettingsView::TetraSettingsView(NavigationView& nav, bool auto_search, uint
     }
     button_ok.on_select = [this](Button&) {
         auto done = on_done_;
-        const bool a = check_auto.value();
+        const uint8_t a = (uint8_t)field_cell.selected_index_value();
         uint32_t l = field_lo.value() * 1000000U, h = field_hi.value() * 1000000U;
         if (h <= l) h = l + 1000000U;
         nav_.pop();
@@ -958,8 +958,8 @@ TetraDvView::TetraDvView(NavigationView& nav)
     };
     button_settings.on_select = [this](Button&) {
         set_orientation(false);
-        nav_.push<TetraSettingsView>(auto_search_, search_lo_, search_hi_, &priv_mode_, &wake_call_, [this](bool a, uint32_t l, uint32_t h) {
-            auto_search_ = a; search_lo_ = l; search_hi_ = h;
+        nav_.push<TetraSettingsView>(!auto_search_ ? 2 : stay_ ? 1 : 0, search_lo_, search_hi_, &priv_mode_, &wake_call_, [this](uint8_t a, uint32_t l, uint32_t h) {
+            auto_search_ = a != 2U; stay_ = a == 1U; search_lo_ = l; search_hi_ = h;
             save();
         }, [this]() {
             // to the direct mode: this view goes (its baseband with it), the DMO view starts its own
@@ -1391,7 +1391,7 @@ void TetraDvView::fill_info(const tetra_dv_status_t& s) {
     set(i.cal_ppb, persistent_memory::correction_ppb());
     set(i.n_keys, n_keys_); set(i.key_state, s.key_state); set(i.decrypted, s.decrypted); set(i.dec_slots, s.dec_slots / 10 * 10);
     i.now_s = frames_running_ / 60U;
-    for (int k = 0; k < 32; k++) i.chosen[k] = (k < MAX_GROUPS && filter_on_) ? chosen_[k] : (k < MAX_GROUPS ? chosen_[k] : 0U);
+    for (int k = 0; k < MAX_GROUPS; k++) i.chosen[k] = chosen_[k];
     // who talks in which group: the terminal -> group map (newest first)
     for (int t = 0; t < 8; t++) {
         const uint32_t g = s.active_gssi[t], who = s.active_party[t];
@@ -1738,8 +1738,10 @@ void TetraDvView::on_frame() {
                             member |= members_[k] && (members_[k] == s->alloc_a || members_[k] == s->alloc_gssi);
                         wanted = priv_mode_ == 2 || (priv_mode_ == 1 && (!any || member));
                     }
-                    const bool just_left = s->alloc_gssi == back_gssi_ && back_frames_ < 8U * 60U;
-                    if (ah && d > 3000U && !s->alloc_enc && wanted && !s->playing && !just_left) {
+                    // left as encrypted: 30 s, unless it is said to be clear now
+                    const bool just_left = s->alloc_gssi == back_gssi_ &&
+                                           (back_enc_ ? back_frames_ < 30U * 60U && s->alloc_enc : back_frames_ < 8U * 60U);
+                    if (ah && d > 3000U && s->alloc_enc != 1U && wanted && !s->playing && !just_left) {
                         control_f_ = f;
                         follow_to({ah, s->alloc_gssi, s->alloc_priv ? s->alloc_a : 0U, s->alloc_um, s->alloc_ts});
                         break;
@@ -1769,6 +1771,31 @@ void TetraDvView::on_frame() {
                     if (f != q_from_) { q_from_ = f; q_frames_ = 0; }
                     if (q_frames_ < 60U) { q_frames_++; q_avg_ = s->quality; }   // the first ones: the carrier's before still
                     q_avg_ += ((float)s->quality - q_avg_) / 120.0f;
+                    // taken for its level: 8 s later its quality is known too. Worse than the one left (that this one
+                    // may not have among its neighbours): back to it, and not here again for 20 min
+                    if (came_f_ && (f != came_to_ || stay_ || !auto_search_)) came_f_ = 0;
+                    if (came_f_ && ++came_frames_ > 8U * 60U && !talking()) {
+                        const uint32_t back = came_f_;
+                        came_f_ = 0;
+                        const float here = judge(f, s->chan_power);
+                        if (here * 1.58f < came_p_) {
+                            trip("VUELVE a " + mhz(back) + ": " + mhz(f) + " " + to_string_dec_int(db_of(s->chan_power)) + " dB calidad " +
+                                 to_string_dec_uint((uint32_t)q_avg_) + " (como " + to_string_dec_int(db_of(here)) + ")");
+                            serving_f_ = 0;              // neither noted as bad nor as come from
+                            cand_[0] = {back, came_p_};
+                            cand_[1] = {f, here};
+                            n_cand_ = 2;
+                            i_cand_ = 0;
+                            verify_frames_ = 0;
+                            sweep_after_verify_ = false;
+                            since_nscan_ = 0;
+                            weak_frames_ = 0;
+                            search_ = Search::Verify;
+                            model_.searching = true;
+                            tune(back);
+                            break;
+                        }
+                    }
                 }
                 const bool poor = s->quality < 50U || s->power_db10 < -700;
                 const bool weak = poor || s->quality < 80U || s->power_db10 < -550;
@@ -1776,7 +1803,7 @@ void TetraDvView::on_frame() {
                 ++since_nscan_;
                 const bool due = (weak_frames_ > 3U * 60U && since_nscan_ > (poor ? 10U : 20U) * 60U) ||
                                  (!talking() && since_nscan_ > 3U * 60U * 60U);
-                if (due && n_nb_ > 0 && auto_search_) {
+                if (due && n_nb_ > 0 && auto_search_ && !stay_) {
                     lost_ = false;
                     since_nscan_ = 0;
                     weak_frames_ = 0;
@@ -1872,6 +1899,10 @@ void TetraDvView::on_frame() {
             model_.search_pct = 100;
             cell_.update();
             if (verify_frames_ > 20 && s->bsch != bsch_base_ && s->time_valid && (s->mcc || s->mnc)) {
+                came_f_ = 0;
+                if (!sweep_after_verify_ && i_cand_ == 0 && n_cand_ == 2 && serving_f_ && cand_[1].f == serving_f_) {
+                    came_f_ = serving_f_; came_p_ = cand_[1].p; came_to_ = cand_[0].f; came_frames_ = 0;
+                }
                 search_ = Search::Track;
                 frames_no_cell_ = 0;
                 model_.searching = false;
@@ -1907,7 +1938,7 @@ void TetraDvView::on_frame() {
                 bool wanted = true;
                 for (int k = 0; k < MAX_GROUPS; k++)
                     if (filter_on_ && chosen_[k]) { wanted = chosen_[k] == s->alloc_gssi; if (wanted) break; }
-                if (s->dual && wanted && s->alloc_hz && !s->alloc_enc && s->alloc_gssi != s->follow_gssi) {
+                if (s->dual && wanted && s->alloc_hz && s->alloc_enc != 1U && s->alloc_gssi != s->follow_gssi) {
                     next_ = {s->alloc_hz, s->alloc_gssi, 0U, s->alloc_um, s->alloc_ts};
                     next_frames_ = follow_frames_;
                 }
@@ -1918,8 +1949,17 @@ void TetraDvView::on_frame() {
                 follow_to(n);
                 break;
             }
-            bool alive = s->playing != 0U;
-            for (int i = 0; i < 8 && !alive && follow_um_; i++) alive = s->markers_active[i] == follow_um_;
+            bool alive = s->playing != 0U, enc = false;
+            for (int i = 0; i < 8 && !alive && follow_um_; i++)
+                if (s->markers_active[i] == follow_um_) { alive = true; enc = (s->active_flags[i] & 1U) != 0U; }
+            // known only here to be encrypted (or data): waiting for its end would miss the clear ones. The first half
+            // second may still be the status from before the change of frequency
+            enc_frames_ = enc && follow_frames_ > 30U ? enc_frames_ + 1U : 0U;
+            if (enc_frames_ > 30U) {
+                follow_end();
+                back_enc_ = true;
+                break;
+            }
             if (alive) follow_alive_ = follow_frames_;
             const uint32_t quiet = follow_frames_ - follow_alive_;
             if ((follow_alive_ == 0 && follow_frames_ > 2U * 60U + 60U) || (follow_alive_ && quiet > 3U * 60U) ||
@@ -2129,6 +2169,8 @@ void TetraDvView::follow_clear() {
 void TetraDvView::follow_end() {
     back_gssi_ = m4_status_ ? m4_status_->follow_gssi : 0;
     back_frames_ = 0;
+    back_enc_ = false;
+    enc_frames_ = 0;
     if (m4_status_) {
         m4_status_->follow_um = 0;
         m4_status_->follow_gssi = 0;

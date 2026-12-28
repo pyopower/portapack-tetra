@@ -28,8 +28,8 @@ using namespace ui;
 
 namespace ui::external_app::tetra_dv {
 
-static constexpr int MAX_GROUPS = 32;   // groups to follow (the M4's filter_gssi + filter_more)
-static constexpr int LIST_GROUPS = 40;  // groups in the groups screen (seen ones kept on the SD card)
+static constexpr int MAX_GROUPS = tetra_dv_status_t::FILTERS;   // groups to follow (the M4's filter_gssi + filter_more)
+static constexpr int LIST_GROUPS = 56;  // groups in the groups screen (seen ones kept on the SD card)
 static constexpr int PAGE_GROUPS = 9;   // check boxes per page
 static constexpr int MAX_NAMES = 48;    // names from /TETRA/grupos.txt
 static constexpr int HISTORY = 2;
@@ -160,7 +160,7 @@ struct TetraInfo {
     static constexpr int MAX_IG = 128;
     struct IssiGroup { uint32_t issi, gssi; } ig[MAX_IG]{};
     int n_ig{0};
-    uint32_t chosen[32]{};               // the groups marked (for "Mis grupos")
+    uint32_t chosen[MAX_GROUPS]{};               // the groups marked (for "Mis grupos")
     uint32_t group_of(uint32_t issi) const {
         for (int k = 0; k < n_ig; k++) if (ig[k].issi == issi) return ig[k].gssi;
         return 0;
@@ -253,22 +253,24 @@ class TetraGroupsView : public View {
 // Settings: receiver gains and the cell search
 class TetraSettingsView : public View {
    public:
-    TetraSettingsView(NavigationView& nav, bool auto_search, uint32_t lo, uint32_t hi, uint8_t* priv_mode, uint8_t* wake,
-                      std::function<void(bool, uint32_t, uint32_t)> on_done, std::function<void()> on_dmo = nullptr,
+    TetraSettingsView(NavigationView& nav, uint8_t cell_mode, uint32_t lo, uint32_t hi, uint8_t* priv_mode, uint8_t* wake,
+                      std::function<void(uint8_t, uint32_t, uint32_t)> on_done, std::function<void()> on_dmo = nullptr,
                       uint8_t* orient = nullptr, std::function<void()> on_keys = nullptr);
     void focus() override;
     std::string title() const override { return "Ajustes TETRA"; };
 
    private:
     NavigationView& nav_;
-    std::function<void(bool, uint32_t, uint32_t)> on_done_;
+    std::function<void(uint8_t, uint32_t, uint32_t)> on_done_;
     Text text_amp{{UI_POS_X(0), 2, 17 * 8, 16}, "Amplificador RF:"};
     Text text_lna{{UI_POS_X(0), 22, 17 * 8, 16}, "LNA:"};
     Text text_vga{{UI_POS_X(0), 42, 17 * 8, 16}, "VGA:"};
     RFAmpField field_rf_amp{{18 * 8, 2}};
     LNAGainField field_lna{{18 * 8, 22}};
     VGAGainField field_vga{{18 * 8, 42}};
-    Checkbox check_auto{{UI_POS_X(0), 62}, 20, "Busqueda automatica"};
+    // another cell: when a neighbour is better, only when this one is lost, or never (no search either)
+    Text text_cell{{UI_POS_X(0), 66, 16 * 8, 16}, "Cambiar celula:"};
+    OptionsField field_cell{{UI_POS_X(17), 66}, 12, {{"si es mejor", 0}, {"si se pierde", 1}, {"nunca", 2}}};
     Text text_band{{UI_POS_X(0), 90, screen_width, 16}, "Banda de busqueda:"};
     // TETRA band plan (downlink): value = lo * 1000 + hi in MHz, 0 = typed by hand
     OptionsField field_plan{{UI_POS_X(0), 108}, 26,
@@ -443,6 +445,7 @@ class TetraDvView : public View {
     uint32_t map_age_{3600};                  // the map's maximum age (s), 0 all                    // a call played switches the screen on (off again after the set time)
     uint32_t search_lo_{390000000}, search_hi_{400000000};
     bool auto_search_{true};
+    bool stay_{false};                        // on its cell while it is heard, better neighbours or not
     // receiver gains, volume and screen: Mayhem saves the gains only when the app is left, never in this firmware
     // (declared before store_, which loads them: a later member initializer would overwrite what was loaded)
     uint8_t saved_lna_{0xFF}, saved_vga_{0xFF}, saved_amp_{0xFF}, saved_volume_{0xFF};
@@ -464,6 +467,7 @@ class TetraDvView : public View {
          {"search_lo"sv, &search_lo_},
          {"search_hi"sv, &search_hi_},
          {"auto_search"sv, &auto_search_},
+         {"stay"sv, &stay_},
          {"lna"sv, &saved_lna_},
          {"vga"sv, &saved_vga_},
          {"rx_amp"sv, &saved_amp_},
@@ -539,6 +543,8 @@ class TetraDvView : public View {
     // a cell whose bursts still come but whose signalling fails (CRC): seconds in a row, counters at the last second
     uint32_t fail_frames_{0}, fail_secs_{0}, sig_good_at_{0}, sig_bad_at_{0};
     float serving_p_{0};
+    uint32_t came_f_{0}, came_to_{0}, came_frames_{0};   // the cell left for one of more level, until this one's quality is known
+    float came_p_{0};
     // a carrier is worth its level only when its quality agrees: a strong one with interference counts as the weak one
     // that would sound the same. The lowest power measured is taken as the noise; the bad ones are remembered 20 min
     float floor_p_{0}, q_avg_{0};
@@ -556,6 +562,8 @@ class TetraDvView : public View {
     uint32_t alloc_seen_{0}, control_f_{0}, follow_frames_{0}, follow_alive_{0};
     uint8_t follow_um_{0};
     uint32_t back_gssi_{0}, back_frames_{0};   // the call just left: its repeated D-SETUPs are ignored for 8 s
+    bool back_enc_{false};                     // it was encrypted: for 30 s, unless said to be clear
+    uint32_t enc_frames_{0};                   // the call followed has been known as encrypted this long
     void follow_end();
     void follow_clear();
     // cells used before: tried first by a search (BUSCAR, signal lost), then the whole band

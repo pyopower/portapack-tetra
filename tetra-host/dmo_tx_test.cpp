@@ -36,16 +36,14 @@ static int self_test()
   for (unsigned K : {120U, 216U, 432U}) {
     const unsigned a = K == 120U ? 11U : K == 216U ? 101U : 103U, n_info = K * 2U / 3U - 20U;
     for (int t = 0; t < 50; t++) {
-      uint8_t info[268], t5[432], t4[432], t3[2000], t1[288];
+      uint8_t info[268], t5[432], t1[288];
       for (unsigned i = 0; i < n_info; i++) info[i] = (uint8_t)(rand() & 1);
       const uint32_t code = (uint32_t)rand() | 3U;
       static dv::TetraDmoTx enc; enc.encode_block(info, n_info, K, code, t5);
       uint8_t seq[432] = {};
       dv::tetra_descramble(seq, K, code);
       for (unsigned i = 0; i < K; i++) t5[i] ^= seq[i];
-      dv::tetra_deinterleave(t5, t4, K, a);
-      dv::tetra_depuncture23(t4, t3, K);
-      dv::tetra_viterbi1614(t3, n_info + 20U, t1, surv);
+      dv::tetra_decode23(t5, K, a, t1, surv);
       if (!dv::tetra_crc16_ok(t1, n_info + 16U) || memcmp(t1, info, n_info)) bad++;
     }
   }

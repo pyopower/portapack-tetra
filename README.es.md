@@ -30,7 +30,8 @@ Este proyecto es para **investigación y aprendizaje** sobre el estándar TETRA.
 ## Cadena de recepción
 
 Demodulador π/4-DQPSK propio → ráfagas, BSCH, AACH y señalización MAC → voz TCH/S → decodificador de canal
-(idéntico a ETSI) → ACELP de mbelib-neo → altavoz. Todo corre en el HackRF (M4 para la banda base, M0 para la
+(idéntico a ETSI con señal limpia) → ACELP de mbelib-neo → altavoz. Los decodificadores de Viterbi usan decisión
+blanda: cuánto de seguro es cada bit, no solo su valor. Todo corre en el HackRF (M4 para la banda base, M0 para la
 interfaz), sobre la capa de hardware de Mayhem. Más detalle en [ARQUITECTURA.md](ARQUITECTURA.md).
 
 ## Búsqueda de células
@@ -43,7 +44,8 @@ Si la célula deja de oírse, o se sigue oyendo pero su señalización llega cas
 primero las vecinas que mejor se oyeron y luego barre la banda.
 
 La célula se elige por nivel **y calidad**: una portadora fuerte que se lee mal no se queda con el receptor, y las que
-fallan al probarlas no se repiten durante 20 minutos. Está pensado para usarlo en un vehículo. Los cambios de célula,
+fallan al probarlas no se repiten durante 20 minutos. Si la nueva resulta peor que la que dejó, vuelve a los 8 s. En
+**Ajustes → Cambiar celula** se elige cuándo cambiar: si hay otra mejor, solo si se pierde la actual, o nunca. Está pensado para usarlo en un vehículo. Los cambios de célula,
 la señal y las llamadas quedan en `/TETRA/viaje.txt` de la SD (es un registro de actividad: bórralo si no lo quieres).
 
 Cuando la llamada va por otra portadora de la misma célula, a menos de unos 1,6 MHz, el receptor sigue leyendo también

@@ -17,6 +17,14 @@
 
 namespace dv {
 
+// A dibit from TetraDemod: its two bits (the first one in bit 1) and how sure each is, 0 to 7: the first one's in bits
+// 2..4, the second one's in bits 5..7. A soft bit, as the bursts and the decoders take them: the bit, and that above it
+// (<< 1). A plain 0 / 1 is a soft bit too, all of them as sure as each other
+inline uint8_t tetra_soft_bit(uint8_t dibit, unsigned second)
+{
+  return second ? (uint8_t)((dibit & 1U) | (dibit >> 5) << 1) : (uint8_t)(((dibit >> 1) & 1U) | ((dibit >> 1) & 0x0EU));
+}
+
 struct Cf { float r, i; };
 __attribute__((always_inline)) inline Cf cmul(Cf a, Cf b) { return {a.r * b.r - a.i * b.i, a.r * b.i + a.i * b.r}; }
 __attribute__((always_inline)) inline Cf cscale(Cf a, float k) { return {a.r * k, a.i * k}; }
@@ -57,7 +65,7 @@ public:
     m_win_sym = 0; m_win_tr = 0; m_bad = 0; m_locked = false;
   }
 
-  // in: n complex samples at 48 kHz; out: one dibit per symbol (up to n / 2.6 + 2). Returns the count.
+  // in: n complex samples at 48 kHz; out: one dibit per symbol, soft (tetra_soft_bit) (up to n / 2.6 + 2). Returns the count.
   // Plain float arithmetic (Cf with forced inlining): at -Os, std::complex operators become function calls.
   __attribute__((optimize("O2"))) unsigned run(const std::complex<float>* in_c, unsigned n, uint8_t* out)
   {
@@ -116,7 +124,10 @@ public:
         float ref;
         if (dr >= 0.0f) { if (di >= 0.0f) { dibit = 0; ref = 0.25f * PI_F; } else { dibit = 2; ref = -0.25f * PI_F; } }
         else { if (di >= 0.0f) { dibit = 1; ref = 0.75f * PI_F; } else { dibit = 3; ref = -0.75f * PI_F; } }
-        out[o++] = dibit;
+        // each bit is the sign of one component: as sure as that one is far from 0, against the level around
+        const float k = SOFT / (m_pow + 1e-12f);
+        const int si1 = (int)(fabsf_(di) * k), si0 = (int)(fabsf_(dr) * k);
+        out[o++] = (uint8_t)(dibit | (si1 > 7 ? 7 : si1) << 2 | (si0 > 7 ? 7 : si0) << 5);
         check_training(dibit);
         // AFC (decision directed): residual rotation per symbol. Pull-in +-2250 Hz around each multiple of
         // 4500 Hz (a quarter turn per symbol looks like no error); check_training() hops between them.
@@ -173,6 +184,7 @@ private:
   static constexpr uint32_t P_TRAIN = 0x1E90DEU;            // normal training sequence 2
   static constexpr uint64_t Y_TRAIN = 0x30673A7067ULL;      // synchronisation training sequence (38 bits)
   static constexpr uint32_t FAST = 9600U;          // 200 ms of fast coarse AFC
+  static constexpr float SOFT = 9.0f;              // a clean symbol's components are 0.71 of the level: 6
   static constexpr float GARDNER_P = 0.02f;
   static constexpr float GARDNER_I = 0.0002f;
   // matched filter: symmetric taps, delay line stored twice so the window is contiguous (no wrap per tap)

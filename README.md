@@ -30,7 +30,8 @@ This project is for **research and learning** about the TETRA standard.
 ## Receive chain
 
 Own π/4-DQPSK demodulator → bursts, BSCH, AACH and MAC signalling → TCH/S voice → channel decoder (identical to
-ETSI) → mbelib-neo ACELP → speaker. Everything runs on the HackRF (M4 for baseband, M0 for the user interface), on
+ETSI on clean signals) → mbelib-neo ACELP → speaker. The Viterbi decoders use soft decisions: how sure each bit is, not
+only its value. Everything runs on the HackRF (M4 for baseband, M0 for the user interface), on
 top of Mayhem's hardware layer. More detail in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 The user interface of the firmware is in Spanish.
@@ -45,7 +46,9 @@ When the cell is lost, or is still heard but its signalling comes almost all wit
 heard strongest are tried first, then the band is swept.
 
 The cell is chosen by level **and quality**: a strong carrier that reads badly does not hold the receiver, and those
-that fail when tried are left alone for 20 minutes. This is meant for use in a vehicle. Cell changes, signal and calls
+that fail when tried are left alone for 20 minutes. If the new cell turns out worse than the one left, it goes back after
+8 s. **Ajustes → Cambiar celula** says when to change: if there is a better one (*si es mejor*), only when the cell is lost
+(*si se pierde*) or never (*nunca*). This is meant for use in a vehicle. Cell changes, signal and calls
 are logged in `/TETRA/viaje.txt` on the SD card (an activity log: delete it if you do not want it).
 
 When a call goes on another carrier of the same cell, within some 1.6 MHz, the receiver keeps reading the control

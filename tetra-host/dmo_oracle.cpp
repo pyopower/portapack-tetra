@@ -62,9 +62,9 @@ static void burst_sink(void*, const dv::TetraBurst& b)
   if (b.type == dv::TetraBurst::DSB) {      // our own check of SCH/S (same coding as the BSCH)
     static uint8_t seq[120]; static bool init = false;
     if (!init) { dv::tetra_descramble(seq, 120, 3U); init = true; }
-    uint8_t a[120], bb[120], c[320], d[80]; static uint16_t surv[80];
+    uint8_t a[120], d[80]; static uint16_t surv[80];
     for (int i = 0; i < 120; i++) { const int bit = 34 + 94 + i; a[i] = ((b.dibits[bit / 2] >> (1 - bit % 2)) & 1) ^ seq[i]; }
-    dv::tetra_deinterleave(a, bb, 120, 11); dv::tetra_depuncture23(bb, c, 120); dv::tetra_viterbi1614(c, 80, d, surv);
+    dv::tetra_decode23(a, 120, 11, d, surv);
     static unsigned ok, tot; tot++; if (dv::tetra_crc16_ok(d, 76)) ok++;
     if (getenv("VS")) printf("SCH/S %u/%u err %u perr %.1f cfo %+.0f\n", ok, tot, b.train_err, b.phase_err_deg, b.cfo_hz);
   }

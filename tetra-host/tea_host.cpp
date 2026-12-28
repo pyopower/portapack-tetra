@@ -107,7 +107,11 @@ int main()
       feed_setup(m, algs[a], (uint8_t)(1 + i % 4), (uint8_t)(1 + i % 17), (uint8_t)(10 + i), (uint8_t)(i & 1));
       ok += last.air_dec && last.cmce == dv::CMCE_D_SETUP && last.ssi == GSSI && last.call_id == 77 && last.party == PARTY;
     }
-    CHECK(ok == 20 && !m.key_wrong() && m.decrypted() == 20, "TEA%d: %d of 20 read, key wrong %d", a + 1, ok, m.key_wrong());
+    // the first 4 only judge it: the key is believed from the fifth CMCE PDU in a row on
+    CHECK(ok == 16 && m.key_good() && m.decrypted() == 16, "TEA%d: %d of 20 read, key wrong %d", a + 1, ok, m.key_wrong());
+    m.retuned(true); m.set_key(nullptr, 0, 0); m.set_key(&key, CC, RX_HZ);
+    CHECK(m.key_good(), "TEA%d: a neighbour looked at, the key no longer believed", a + 1);
+    feed_sysinfo(m, 40);
     // the traffic key stream is the network's, frame for frame
     {
       uint8_t eck[10], ks[54];
@@ -125,8 +129,9 @@ int main()
     feed_sysinfo(w, 10);
     int read = 0;
     // judged over a few dozen: only some wrong decryptions can be told (as M17Forge's)
-    for (int i = 0; i < 120; i++) { feed_setup(w, algs[a], (uint8_t)(1 + i % 4), (uint8_t)(1 + i % 17), (uint8_t)(1 + (i / 4) % 60)); if (i >= 60) read += last.air_dec; }
-    CHECK(w.key_wrong() && read < 6 && !w.slot_keystream(1, 2, 11), "TEA%d, wrong cipher: %d of the last 60 read, wrong %d", a + 1, read, w.key_wrong());
+    for (int i = 0; i < 120; i++) { feed_setup(w, algs[a], (uint8_t)(1 + i % 4), (uint8_t)(1 + i % 17), (uint8_t)(1 + (i / 4) % 60)); read += last.air_dec; }
+    w.retuned(true);                                      // and a look at a neighbour gives it no new chance
+    CHECK(w.key_wrong() && !read && !w.slot_keystream(1, 2, 11), "TEA%d, wrong cipher: %d of 120 read, wrong %d", a + 1, read, w.key_wrong());
     // no key: unread
     dv::TetraMac n;
     n.set_sink(sink, nullptr);
@@ -141,6 +146,7 @@ int main()
     tetra_key_set(&key, TETRA_TEA2, KEY);
     m.set_key(&key, CC, RX_HZ);
     feed_sysinfo(m, 59);
+    for (int i = 0; i < 5; i++) feed_setup(m, TETRA_TEA2, 1, (uint8_t)(1 + i), 59);
     uint8_t eck[10], ks[54];
     tetra_tb5(KEY, CARRIER, LA, CC, eck);
     tetra_tea(TETRA_TEA2, eck, tetra_tea_iv(1, 1, 2, HN + 1), ks, 54);

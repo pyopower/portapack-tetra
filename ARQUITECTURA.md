@@ -24,9 +24,9 @@ HackRF One (LPC4320) + PortaPack H2/H2+:
 
 | Fichero | Qué hace |
 |---|---|
-| `common/tetra_demod.hpp` | I/Q a 48 kHz → NCO → RRC 0,35 → recuperación de reloj de Gardner → detección diferencial π/4-DQPSK → dibits. AFC por decisiones y saltos de frecuencia si no aparecen secuencias de entrenamiento. Sin heap ni libm. |
+| `common/tetra_demod.hpp` | I/Q a 48 kHz → NCO → RRC 0,35 → recuperación de reloj de Gardner → detección diferencial π/4-DQPSK → dibits blandos (cada bit con lo seguro que es). AFC por decisiones y saltos de frecuencia si no aparecen secuencias de entrenamiento. Sin heap ni libm. |
 | `common/tetra_voice.hpp` | Ráfagas y entrenamientos, BSCH (TN/FN/MN y célula), AACH, canales de tráfico TCH/S y robo de trama. |
-| `common/tetra_speech.hpp` | Decodificador de canal de voz (desentrelazado, Viterbi, CRC), con los mismos resultados que el código de referencia de ETSI. |
+| `common/tetra_speech.hpp` | Decodificador de canal de voz (desentrelazado, Viterbi, CRC), Viterbi con decisión blanda; mismos resultados que el código de referencia de ETSI en tramas limpias. |
 | `common/tetra_mac.hpp` | Señalización: SCH/F, SCH/HD, STCH → MAC-RESOURCE → LLC/MLE/CMCE (D-SETUP, D-CONNECT, D-TX-GRANTED, D-RELEASE…), SYSINFO, vecinas (D-NWRK-BROADCAST), SDS y posiciones LIP. Marcador de uso → GSSI para filtrar por grupo. |
 | `common/tetra_dual.hpp` | Control y voz a la vez: un receptor alterna por ranura entre la portadora de la llamada y la de control (TN1). |
 | `common/tetra_tone.hpp` | Ecualización para el altavoz, nivel automático por interlocutor y limitador. |

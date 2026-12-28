@@ -95,7 +95,7 @@ static void burst(void*, const dv::TetraBurst& b)
   // ours
   if (!g_dmo.push(b)) return;
   Word16 inter[432], coded[432], out[286];
-  for (int k = 0; k < 432; k++) inter[k] = g_dmo.traffic()[k] ? -127 : 127;
+  for (int k = 0; k < 432; k++) inter[k] = g_dmo.traffic()[k] & 1U ? -127 : 127;
   const Word16 fs = g_dmo.stolen() ? 1 : 0;
   if (fs) { Desinterleaving_Signalling(inter + 216, coded + 216); for (int k = 0; k < 216; k++) coded[k] = inter[k]; }
   else Desinterleaving_Speech(inter, coded);

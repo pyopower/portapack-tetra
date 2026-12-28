@@ -49,19 +49,15 @@ public:
   typedef void (*Sink)(void* ctx, const TetraResource& r);
   void set_sink(Sink s, void* ctx) { m_sink = s; m_ctx = ctx; }
 
-  // one signalling block of descrambled type-5 bits: 432 (SCH/F) or 216 (SCH/HD, STCH). Returns true when the CRC
+  // one signalling block of descrambled type-5 soft bits: 432 (SCH/F) or 216 (SCH/HD, STCH). Returns true when the CRC
   // matched. second_half_stolen tells (for an STCH) whether the next half slot is also signalling.
   // half: 1 for the second half slot (its key stream starts at bit 216)
   bool block(const uint8_t* t5, unsigned n, uint8_t tn, uint8_t fn, uint8_t mn, uint8_t half = 0)
   {
-    uint8_t* t4 = m_t4;
-    uint8_t* t3 = m_t3;
     const bool full = n == 432U;
     m_second_stolen = false;
-    tetra_deinterleave(t5, t4, n, full ? 103U : 101U);
-    tetra_depuncture23(t4, t3, n);
     const unsigned nbits = full ? 288U : 144U;            // type-2: info + CRC 16 + tail 4
-    tetra_viterbi1614(t3, nbits, m_t1, m_surv);
+    tetra_decode23(t5, n, full ? 103U : 101U, m_t1, m_surv);
     if (!tetra_crc16_ok(m_t1, nbits - 4U)) { m_crc_bad++; return false; }
     m_crc_good++;
     m_tn = tn; m_fn = fn; m_mn = mn;
@@ -77,25 +73,27 @@ public:
   // main carrier's number then). A new key is judged again from the start
   void set_key(const tetra_key_t* k, unsigned cc, uint32_t rx_hz)
   {
-    if (k != m_key) { m_key_bad = 0; m_key_wrong = false; m_ks_slot = 0; }
+    if (k && k != m_judged) { m_judged = k; m_key_bad = m_key_sure = 0; m_key_wrong = false; m_ks_slot = 0; }
     if (cc != m_cc || rx_hz != m_rx_hz) m_ks_slot = 0;
     m_key = k; m_cc = (uint8_t)cc; m_rx_hz = rx_hz;
   }
-  void forget_key() { m_key = nullptr; }                  // the keys changed: judged again by the next set_key
+  void forget_key() { m_key = m_judged = nullptr; }                  // the keys changed: judged again by the next set_key
   // another carrier: nothing half received goes on there. Another cell: its hyperframe comes with its SYSINFO (the old
-  // one's made wrong key streams, and a right key was judged wrong)
+  // one's made wrong key streams, and a right key was judged wrong). What is known of the key stays: a look at a
+  // neighbour gave a wrong one a new chance each time
   void retuned(bool new_cell)
   {
     m_frag_on = false;
-    if (new_cell) { m_hyper_ok = false; m_last_mn = 0; m_key_bad = 0; m_key_wrong = false; m_ks_slot = 0; }
+    if (new_cell) { m_hyper_ok = false; m_last_mn = 0; m_ks_slot = 0; }
   }
   bool key_wrong() const { return m_key_wrong; }
+  bool key_good() const { return m_key_sure >= KEY_SURE && !m_key_wrong; }
   uint32_t decrypted() const { return m_decrypted; }
   bool hyper_known() const { return m_hyper_ok; }
   // a traffic timeslot's key stream (432 bits, MSB first), for its speech; nullptr: no key, or the time not known
   const uint8_t* slot_keystream(uint8_t tn, uint8_t fn, uint8_t mn)
   {
-    if (m_key_wrong) return nullptr;
+    if (!key_good()) return nullptr;
     note_time(mn);
     return keystream(tn, fn, mn) ? m_ks : nullptr;
   }
@@ -110,6 +108,7 @@ public:
     parse(nbits);
   }
   uint32_t crc_good() const { return m_crc_good; }
+  void forgive() { m_crc_bad--; }                         // the last bad block was of a burst not seen (TetraTraffic::guess)
   uint32_t crc_bad() const { return m_crc_bad; }
   uint32_t resources() const { return m_res; }
   uint32_t main_carrier_hz() const { return m_main_hz; }   // from SYSINFO, 0 = not seen
@@ -200,7 +199,8 @@ private:
   }
 
   // A decrypted TM-SDU with an MLE protocol discriminator there isn't (18.5.21), or a CMCE PDU type there isn't
-  // (14.7.1), was decrypted with the wrong key or time: a run of them says the key is wrong
+  // (14.7.1), was decrypted with the wrong key or time: a run of them says the key is wrong. And until enough in a row
+  // make sense nothing decrypted is acted on: a wrong key's channel allocation takes the receiver to a carrier there isn't
   void judge(unsigned q, unsigned end)
   {
     if (q + 4U > end) return;
@@ -209,11 +209,15 @@ private:
     q += 4U + ((llc & 3U) == 0U ? 2U : (llc & 3U) == 1U ? 1U : 0U);
     if (q + 3U > end) return;
     const unsigned pd = val(q, 3);
-    if (pd == 0U || pd == 3U || pd == 7U || (pd == 2U && q + 8U <= end && val(q + 3, 5) - 17U < 14U))
+    const bool cmce = pd == 2U && q + 8U <= end;
+    if (pd == 0U || pd == 3U || pd == 7U || (cmce && val(q + 3, 5) - 17U < 14U)) {
       m_key_bad = (uint8_t)(m_key_bad + 4U > 16U ? 16U : m_key_bad + 4U);
-    else if (m_key_bad)
-      m_key_bad--;
-    if (m_key_bad >= KEY_BAD) m_key_wrong = true;
+      if (m_key_sure < KEY_SURE) m_key_sure = 0;
+    } else {
+      if (m_key_bad) m_key_bad--;
+      if (m_key_sure < KEY_SURE) m_key_sure = (uint8_t)(m_key_sure + (cmce ? 4U : 1U));
+    }
+    if (m_key_bad >= KEY_BAD) { m_key_wrong = true; m_key_sure = 0; }
     else if (!m_key_bad) m_key_wrong = false;
   }
 
@@ -289,7 +293,7 @@ private:
         }
         if (r.air_dec) {
           judge(q, strip_fill(q, end, fill));
-          if (m_key_wrong) {                                // as without the key
+          if (!key_good()) {                                // as without the key
             r.air_dec = false; sdu_ok = false;
             if (r.has_alloc) r.alloc_unread = true;
           } else {
@@ -492,7 +496,7 @@ private:
   uint8_t m_band DV_ZERO, m_offset DV_ZERO;
   uint32_t m_nwrk DV_ZERO;
 
-  uint8_t m_t1[288] DV_ZERO, m_t4[432] DV_ZERO, m_t3[1152] DV_ZERO;
+  uint8_t m_t1[288] DV_ZERO;
   uint16_t m_surv[288] DV_ZERO;
   Sink m_sink DV_ZERO;
   void* m_ctx DV_ZERO;
@@ -509,8 +513,10 @@ private:
   uint8_t m_tn DV_ZERO, m_fn DV_ZERO, m_mn DV_ZERO;
   bool m_second_stolen DV_ZERO;
   // air interface encryption
-  static constexpr uint8_t KEY_BAD = 12;
+  static constexpr uint8_t KEY_BAD = 12, KEY_SURE = 20;    // sure: 5 CMCE PDUs in a row, or 20 of any (at random, once in 1000)
   const tetra_key_t* m_key DV_ZERO;
+  const tetra_key_t* m_judged DV_ZERO;                     // the key the verdict is of
+  uint8_t m_key_sure DV_ZERO;
   uint8_t m_cc DV_ZERO, m_last_mn DV_ZERO, m_key_bad DV_ZERO;
   uint32_t m_rx_hz DV_ZERO, m_ks_slot DV_ZERO, m_decrypted DV_ZERO;
   uint16_t m_hn DV_ZERO, m_main_cn DV_ZERO;

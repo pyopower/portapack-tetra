@@ -3,12 +3,12 @@
 //   deinterleaving (24 x 18 block; with frame stealing, (216, 101) on the second half) -> class 0 as received ->
 //   classes 1 and 2 (+ CRC + 4 tail bits): full Viterbi of the 16-state rate 1/3 mother code (G 0x1F, 0x1B, 0x15),
 //   punctured to 2/3 and 8/18 (8/17 when stolen) -> CRC check -> reordering into the speech frame bit order.
-// Tables from the ETSI reference arrays.tab. Hard decisions, so its results can differ from the ETSI decoder only
+// Tables from the ETSI reference arrays.tab. A Viterbi of its own, with soft bits, so its results can differ from the ETSI decoder only
 // on frames with channel errors (the ETSI decoder uses a 30-bit decision window).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <cstdint>
-#include "fm_demod.hpp"   // fast_popcount32/64
+#include "tetra_voice.hpp"   // tetra_cost
 
 namespace dv {
 namespace tetra_speech_tables {
@@ -23,7 +23,7 @@ static const uint64_t CRC_MASK[8] = {0x00B79CACC1B5D191ULL, 0x016F3959836BA322UL
 static const uint32_t FS_CRC_MASK[4] = {0x07AC8F59U, 0x08F591EBU, 0x11EB23D6U, 0x23D647ACU};
 }  // namespace tetra_speech_tables
 
-// in: 432 descrambled bits (0/1) of the slot. stolen: first half slot stolen for signalling (only frame 2 decoded).
+// in: 432 descrambled bits of the slot, soft (tetra_demod.hpp) or plain 0 / 1. stolen: first half slot stolen for signalling (only frame 2 decoded).
 // out: 274 bits (frame 1 then frame 2). bfi[2]: 1 = bad frame (CRC failure, or stolen).
 inline void tetra_speech_decode(const uint8_t* in, bool stolen, uint8_t* out, uint8_t* bfi)
 {
@@ -45,13 +45,13 @@ inline void tetra_speech_decode(const uint8_t* in, bool stolen, uint8_t* out, ui
   // Viterbi: state = (u_k-1 .. u_k-4), u_k-1 as bit 3; register (u_k .. u_k-4), u_k as bit 4
   // coded bits of each register value: bit j = parity of reg & G[j], G = {0x1F, 0x1B, 0x15}
   static const uint8_t branch[32] = {0, 7, 3, 4, 5, 2, 6, 1, 3, 4, 0, 7, 6, 1, 5, 2, 7, 0, 4, 3, 2, 5, 1, 6, 4, 3, 7, 0, 1, 6, 2, 5};
-  static const uint8_t POP3[8] = {0, 1, 1, 2, 1, 2, 2, 3};
   static uint16_t surv[184];
   uint16_t metric[16], next[16];
   for (int st = 0; st < 16; st++) metric[st] = st ? 0x3FFF : 0;
   int pos = n0;
   for (int k = 0; k < steps; k++) {
-    uint8_t rx = 0, have;                               // received bits, and which were sent (bit j = c(j+1))
+    uint8_t have;                                       // which coded bits were sent (bit j = c(j+1))
+    uint16_t cost[8] = {};                              // by the code's three bits
     if (k < n1) {                                       // class 1: c1, c2 on even positions of the period
       const int p = k & 7;
       have = (p & 1) == 0 ? 3U : 1U;
@@ -59,11 +59,14 @@ inline void tetra_speech_decode(const uint8_t* in, bool stolen, uint8_t* out, ui
       const int p = (k - n1) & 7;
       have = (p == 0 || (!stolen && p == 4)) ? 7U : 3U;
     }
-    for (int j = 0; j < 3; j++) if ((have >> j) & 1U) rx |= (uint8_t)((s[pos++] & 1U) << j);
+    for (int j = 0; j < 3; j++) if ((have >> j) & 1U) {
+      const uint8_t b = s[pos++];
+      for (unsigned v = 0; v < 8U; v++) cost[v] = (uint16_t)(cost[v] + tetra_cost(b, (v >> j) & 1U));
+    }
     uint16_t sv = 0;
     for (int ns = 0; ns < 16; ns++) {
       const unsigned ps = (ns << 1) & 0xEU, reg = ((ns & 8U) << 1) | ps;
-      const uint16_t m0 = metric[ps] + POP3[(branch[reg] ^ rx) & have], m1 = metric[ps | 1U] + POP3[(branch[reg | 1U] ^ rx) & have];
+      const uint16_t m0 = metric[ps] + cost[branch[reg]], m1 = metric[ps | 1U] + cost[branch[reg | 1U]];
       if (m1 < m0) { next[ns] = m1; sv |= (uint16_t)(1U << ns); } else next[ns] = m0;
     }
     surv[k] = sv;
@@ -87,13 +90,13 @@ inline void tetra_speech_decode(const uint8_t* in, bool stolen, uint8_t* out, ui
 
   // reorder into speech frames
   if (!stolen) {
-    for (int i = 0; i < 51; i++) { out[TAB0[i] - 1] = s[2 * i]; out[137 + TAB0[i] - 1] = s[2 * i + 1]; }
+    for (int i = 0; i < 51; i++) { out[TAB0[i] - 1] = s[2 * i] & 1U; out[137 + TAB0[i] - 1] = s[2 * i + 1] & 1U; }
     for (int i = 0; i < 56; i++) { out[TAB1[i] - 1] = dec[2 * i]; out[137 + TAB1[i] - 1] = dec[2 * i + 1]; }
     for (int i = 0; i < 30; i++) { out[TAB2[i] - 1] = c2[2 * i]; out[137 + TAB2[i] - 1] = c2[2 * i + 1]; }
     bfi[0] = bfi[1] = bad;
   } else {
     uint8_t* o = out + 137;
-    for (int i = 0; i < 51; i++) o[TAB0[i] - 1] = s[i];
+    for (int i = 0; i < 51; i++) o[TAB0[i] - 1] = s[i] & 1U;
     for (int i = 0; i < 56; i++) o[TAB1[i] - 1] = dec[i];
     for (int i = 0; i < 30; i++) o[TAB2[i] - 1] = c2[i];
     for (int i = 0; i < 137; i++) out[i] = 0;

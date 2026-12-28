@@ -1,7 +1,7 @@
 // Tetra DV baseband (M4): TETRA downlink receiver with voice.
 //   I/Q 3.072 MS/s -> Mayhem's TETRA channel filters (384 kHz, 48 kHz) -> dv::TetraDemod (pi/4-DQPSK) ->
 //   dv::TetraTraffic (bursts, BSCH time and cell, AACH, TCH/S) -> dv::tetra_speech_decode (EN 300 395-2) ->
-//   mbelib-neo ACELP -> 8 kHz jitter buffer -> x3 interpolation (24-tap low-pass FIR) -> AudioOutput (24 kHz).
+//   mbelib-neo ACELP -> 8 kHz jitter buffer -> x3 interpolation (24-tap low-pass FIR) -> audio DMA (24 kHz).
 //   Signalling blocks (SCH/F, SCH/HD, STCH) -> dv::TetraMac in the voice thread -> usage marker -> group (GSSI).
 // Plays the first clear call it finds (of the group chosen on the M0, if any), until it has been silent for 1.5 s.
 // The ACELP LSP codebooks are not in the image: the M0 copies them from the SD card (tetra_status.hpp). Status for the user interface five
@@ -10,10 +10,8 @@
 
 #include "baseband_processor.hpp"
 #include "baseband_thread.hpp"
-#include "rssi_thread.hpp"
 #include "dsp_decimate.hpp"
 #include "dsp_fir_taps.hpp"
-#include "audio_output.hpp"
 #include "audio_dma.hpp"
 #include "event_m4.hpp"
 #include "message.hpp"
@@ -95,7 +93,6 @@ class TetraDvProcessor : public BasebandProcessor {
         chBSemInit(&job_sem, TRUE);
         chThdCreateStatic(tetra_voice_wa, sizeof(tetra_voice_wa), NORMALPRIO - 10, voice_thread_fn, this);
 #if TETRA_DV_STAGE >= 3
-        audio_output.configure(false);
 #endif
         baseband_thread.start();
     }
@@ -220,13 +217,12 @@ class TetraDvProcessor : public BasebandProcessor {
         }
         const bool control = from_control;
         if (!control) {
-            feed_channel_stats(ch);
             power_avg += 0.2f * (pw * (xl ? 4.0f / CH : 1.0f / CH) - power_avg);   // XlatDecim8: half the level
             status.chan_power = power_avg;
         }
         const unsigned n = dem.run(iq.data(), CH, dibits.data());
         for (unsigned i = 0; i < 2U * n; i++)
-            if (tr.push((dibits[i >> 1] >> (~i & 1U)) & 1U) && !control) on_traffic();
+            if (tr.push(dv::tetra_soft_bit(dibits[i >> 1], i & 1U)) && !control) on_traffic();
     }
     static constexpr unsigned RING = 4096U;          // 8 kHz samples (512 ms)
     static constexpr unsigned PREFILL = 1440U;       // 180 ms
@@ -296,7 +292,7 @@ class TetraDvProcessor : public BasebandProcessor {
     uint32_t filter_at(int i) const { return i < 8 ? status.filter_gssi[i] : status.filter_more[i - 8]; }
     bool group_wanted(uint32_t g) const {
         bool any = false;
-        for (int i = 0; i < 32; i++) {
+        for (int i = 0; i < tetra_dv_status_t::FILTERS; i++) {
             const uint32_t f = filter_at(i);
             if (f == 0U) continue;
             any = true;
@@ -317,7 +313,7 @@ class TetraDvProcessor : public BasebandProcessor {
         if (status.priv_mode == 0U) return false;
         if (status.priv_mode == 2U) return true;
         bool any = false;
-        for (int i = 0; i < 32; i++) any |= filter_at(i) != 0U;
+        for (int i = 0; i < tetra_dv_status_t::FILTERS; i++) any |= filter_at(i) != 0U;
         return !any || is_member(priv_a[m]) || is_member(priv_b[m]);
     }
     std::array<std::complex<float>, 64> iq{};
@@ -339,7 +335,7 @@ class TetraDvProcessor : public BasebandProcessor {
     unsigned phase3;
 
     enum : uint8_t { JOB_VOICE = 0, JOB_SIG = 1, JOB_BSCH = 2 };
-    struct Job { uint8_t bits[432]; uint8_t kind; bool stolen; bool reset; bool control; uint8_t gen; uint16_t nsig; uint8_t tn, fn, mn, half; uint32_t slot; };
+    struct Job { uint8_t bits[432]; uint8_t kind; bool stolen; bool reset; bool control; bool guess; uint8_t gen; uint16_t nsig; uint8_t tn, fn, mn, half; uint32_t slot; };
     // the BSCH check decoded by the voice thread, applied by the baseband thread
     dv::TetraTraffic::BschInfo bsch_res{};
     uint32_t bsch_res_slot, bsch_res_retune;
@@ -353,8 +349,8 @@ class TetraDvProcessor : public BasebandProcessor {
     int16_t hold;
     uint16_t peak;
 
-    AudioOutput audio_output{};
     std::array<int16_t, 32> audio24{};
+    unsigned audio_n;                            // samples in it: written to the codec's DMA when full
 
     tetra_dv_status_t status;
     uint32_t since_report;
@@ -384,7 +380,7 @@ class TetraDvProcessor : public BasebandProcessor {
         // a stolen slot: its second half too, in case the first says it is also signalling
         const dv::TetraTraffic& tr = self->from_control ? self->traffic_c : self->traffic;
         j.control = self->from_control;
-        j.stolen = tr.in_stch();
+        j.stolen = tr.in_stch(); j.guess = tr.guess();
         std::memcpy(j.bits, t5, j.stolen ? 432U : n);
         j.slot = tr.bursts(); j.gen = (uint8_t)self->retune_seen;
         j.kind = JOB_SIG; j.nsig = (uint16_t)n; j.tn = tn; j.fn = fn; j.mn = mn; j.half = half;
@@ -475,7 +471,9 @@ class TetraDvProcessor : public BasebandProcessor {
             self->status.alloc_gssi = self->gssi_of[u] ? self->gssi_of[u] : r.ssi;
             self->status.alloc_um = r.usage_marker;
             self->status.alloc_ts = r.timeslots;
-            self->status.alloc_enc = setup ? (((r.basic_service & 0x10U) || data) ? 1U : 0U) : self->enc_of[r.usage_marker];
+            // 0 said to be clear, 1 not to be heard, 2 nothing says it is encrypted (a D-CONNECT)
+            const bool enc = setup ? (r.basic_service & 0x10U) || data : self->enc_of[u] != 0U;
+            self->status.alloc_enc = enc ? 1U : (setup || r.air_dec) ? 0U : 2U;
             self->status.alloc_priv = self->priv_of[u];
             self->status.alloc_a = self->priv_of[u] ? self->priv_a[u] : 0U;
             if (self->priv_of[u]) self->status.alloc_gssi = self->priv_b[u];
@@ -553,10 +551,12 @@ class TetraDvProcessor : public BasebandProcessor {
         job_control = j.control;
         mac.set_key(cell_key(), status.colour_code, j.control ? status.dual_ctrl_hz : status.rx_hz);
         if (j.kind == JOB_SIG) {
+            const uint32_t bad = mac.crc_bad();
             if (mac.block(j.bits, j.nsig, j.tn, j.fn, j.mn, j.half) && j.stolen && mac.second_half_stolen()) {
                 both_stolen_at = j.slot;
                 mac.block(j.bits + 216, 216, j.tn, j.fn, j.mn, 1);
             }
+            if (j.guess && mac.crc_bad() != bad) mac.forgive();
             status.sig_good = mac.crc_good();
             status.sig_bad = mac.crc_bad();
             status.decrypted = mac.decrypted();
@@ -663,7 +663,7 @@ class TetraDvProcessor : public BasebandProcessor {
             started = false;
         }
         if (!started && ring_fill() >= PREFILL) started = true;
-        for (unsigned i = 0; i < n && i < audio24.size(); i++) {
+        for (unsigned i = 0; i < n; i++) {
             if (phase3 == 0) {
                 if (started && ring_fill() > 0) {
                     const unsigned r = ring_r.load(std::memory_order_relaxed);
@@ -677,9 +677,12 @@ class TetraDvProcessor : public BasebandProcessor {
             float y = 0.0f;
             for (int k = 0; k < 8; k++) y += interp_h[3 * k + phase3] * interp_x[k];
             phase3 = (phase3 + 1U) % 3U;
-            audio24[i] = (int16_t)(y > 32767.0f ? 32767.0f : (y < -32768.0f ? -32768.0f : y));
+            audio24[audio_n] = (int16_t)(y > 32767.0f ? 32767.0f : (y < -32768.0f ? -32768.0f : y));
+            if (++audio_n < audio24.size()) continue;
+            audio_n = 0;
+            const auto out = audio::dma::tx_empty_buffer();
+            for (size_t k = 0; k < out.count && k < audio24.size(); k++) out.p[k].left = out.p[k].right = audio24[k];
         }
-        audio_output.write(buffer_s16_t{audio24.data(), n, 24000});
     }
 
     // 256-point FFT of the first samples of each buffer (Hann window), 64 of them averaged (43 ms), after 16
@@ -724,7 +727,7 @@ class TetraDvProcessor : public BasebandProcessor {
         since_report = 0;
         status.afc_hz = (int32_t)demod.offset_hz();
         status.locked = demod.locked();
-        status.time_valid = traffic.time_valid();
+        status.time_valid = traffic.hearing();
         status.mcc = traffic.mcc(); status.mnc = traffic.mnc(); status.colour_code = traffic.colour_code();
         status.playing = playing; status.usage_marker = playing ? marker : 0; status.call_tn = call_tn;
         status.bursts = traffic.bursts(); status.bsch = traffic.bsch_count();
@@ -789,8 +792,8 @@ class TetraDvProcessor : public BasebandProcessor {
     }
 
     /* NB: Threads should be the last members in the class definition. */
+    // no RSSIThread, channel or audio statistics, nor AudioOutput: Mayhem's, some 2.5 KB of the image, for nothing here
     BasebandThread baseband_thread{baseband_fs, this, baseband::Direction::Receive, false};
-    RSSIThread rssi_thread{};
 };
 
 static msg_t voice_thread_fn(void* arg) {

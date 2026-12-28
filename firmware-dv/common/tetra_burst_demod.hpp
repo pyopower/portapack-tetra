@@ -13,6 +13,7 @@
 #pragma once
 
 #include "fm_demod.hpp"   // fast_sin/cos/atan2, fast_floor, fast_popcount, FS_IQ, PI_F
+#include "tetra_demod.hpp"   // tetra_soft_bit
 
 #include <complex>
 #include <cstdint>
@@ -29,7 +30,7 @@ struct TetraBurst {
   float cfo_hz;           // carrier offset of this burst, after the NCO
   float phase_err_deg;    // mean |phase error| of the decisions over the burst
   float power;            // mean power of the burst (matched filter output)
-  uint8_t dibits[255];    // the slot: 17 symbols of guard / ramp, then the burst (EN 300 396-2 9.4.5)
+  uint8_t dibits[255];    // the slot, soft (tetra_soft_bit): 17 symbols of guard / ramp, then the burst (EN 300 396-2 9.4.5)
 };
 
 class TetraBurstDemod {
@@ -187,9 +188,11 @@ private:
     dphi = 0.25f * fast_atan2(-m.i, -m.r);         // +-pi/4 per symbol: +-2250 Hz
   }
 
-  // differential decisions of nsym symbols from t0 (symbol 0 needs the one before it); returns sum |phase error|
-  float decide(float t0, unsigned nsym, float dphi, uint8_t* out) const
+  // differential decisions of nsym symbols from t0 (symbol 0 needs the one before it); returns sum |phase error|.
+  // soft: with how sure each bit is (tetra_soft_bit), against the level of the whole
+  float decide(float t0, unsigned nsym, float dphi, uint8_t* out, bool soft = false) const
   {
+    const float ks = soft ? 9.0f / (mean_power(t0, nsym) + 1e-24f) : 0.0f;   // as TetraDemod's
     const Cf2 derot{fast_cos(-dphi), fast_sin(-dphi)};
     Cf2 prev = interp(t0 - SPS);
     float perr = 0.0f;
@@ -200,21 +203,33 @@ private:
       uint8_t v; float ref;
       if (d.r >= 0.0f) { if (d.i >= 0.0f) { v = 0; ref = 0.25f * PI_F; } else { v = 2; ref = -0.25f * PI_F; } }
       else { if (d.i >= 0.0f) { v = 1; ref = 0.75f * PI_F; } else { v = 3; ref = -0.75f * PI_F; } }
+      if (soft) {
+        const int s1 = (int)(fabsf_(d.i) * ks), s0 = (int)(fabsf_(d.r) * ks);
+        v = (uint8_t)(v | (s1 > 7 ? 7 : s1) << 2 | (s0 > 7 ? 7 : s0) << 5);
+      }
       out[k] = v;
       perr += fabsf_(fast_atan2(d.i, d.r) - ref);
     }
     return perr;
   }
 
-  static uint8_t rot(uint8_t d, unsigned r) { static const uint8_t R[4] = {1, 3, 0, 2}; while (r--) d = R[d & 3U]; return d; }
+  static uint8_t rot(uint8_t d, unsigned r) { static const uint8_t R[4] = {1, 3, 0, 2}; d &= 3U; while (r--) d = R[d]; return d; }
+  // a soft one: an odd number of quarter turns, and what was the first bit's limit is the second one's
+  static uint8_t rot_soft(uint8_t d, unsigned r)
+  {
+    const unsigned s1 = (d >> 2) & 7U, s0 = d >> 5;
+    return (uint8_t)(rot(d, r) | (r & 1U ? s0 << 2 | s1 << 5 : s1 << 2 | s0 << 5));
+  }
 
   // best training sequence ending at a symbol in [k_lo, k_hi] of dib: its end, type, errors and rotation
   struct Train { int k; uint8_t type, err, rot; };
-  static Train find_train(const uint8_t* dib, unsigned n, unsigned k_lo, unsigned k_hi, unsigned max_y = 5U, unsigned max_np = 2U)
+  static Train find_train(const uint8_t* dib, unsigned n, unsigned k_lo, unsigned k_hi, unsigned max_y = 5U, unsigned max_np = 2U,
+                          int only_rot = -1)
   {
     Train t{-1, 0, 99, 0};
     unsigned best = 99U * 38U;                       // errors scaled to 22 * 38
     for (unsigned r = 0; r < 4; r++) {
+      if (only_rot >= 0 && r != (unsigned)only_rot) continue;
       uint64_t sr = 0;
       for (unsigned k = 0; k < n && k <= k_hi; k++) {
         sr = (sr << 2) | rot(dib[k], r);
@@ -232,21 +247,24 @@ private:
 
   // the burst whose slot starts at t_slot (samples from m_base): refined on its own span and handed out.
   // false if its training sequence is not where expected
-  bool emit(float t_slot, uint8_t want_type)
+  // weak: found with more errors than usual, on the very symbol and with the last burst's rotation
+  bool emit(float t_slot, uint8_t want_type, bool weak = false)
   {
     const float t_burst = t_slot + (float)BURST_FIRST * SPS;
     const unsigned nb = BURST_LAST - BURST_FIRST + 1U;
     float tb, dphi;
     estimate(t_burst - 0.5f * SPS, nb, tb, dphi);   // phase within half a symbol either side
     TetraBurst& o = m_out;
-    const float perr = decide(tb, nb, dphi, o.dibits + BURST_FIRST);
+    const float perr = decide(tb, nb, dphi, o.dibits + BURST_FIRST, true);
     // training at its place (one symbol either side, the refined timing may have moved by one)
-    const Train tr = find_train(o.dibits + BURST_FIRST, nb, TRAIN_END - BURST_FIRST - 1U, TRAIN_END - BURST_FIRST + 1U);
+    const Train tr = find_train(o.dibits + BURST_FIRST, nb, TRAIN_END - BURST_FIRST - 1U, TRAIN_END - BURST_FIRST + 1U, weak ? 8U : 5U, weak ? 4U : 2U,
+                                weak ? (int)m_last_rot : -1);
     if (tr.k < 0 || tr.type != want_type) return false;
     const int shift = tr.k - (int)(TRAIN_END - BURST_FIRST);
     const float t_slot2 = tb - (float)BURST_FIRST * SPS + (float)shift * SPS;
-    if (shift != 0) decide(t_slot2 + (float)BURST_FIRST * SPS, nb, dphi, o.dibits + BURST_FIRST);
-    for (unsigned k = BURST_FIRST; k <= BURST_LAST; k++) o.dibits[k] = rot(o.dibits[k], tr.rot);
+    if (shift != 0) decide(t_slot2 + (float)BURST_FIRST * SPS, nb, dphi, o.dibits + BURST_FIRST, true);
+    for (unsigned k = BURST_FIRST; k <= BURST_LAST; k++) o.dibits[k] = rot_soft(o.dibits[k], tr.rot);
+    m_last_rot = tr.rot;
     std::memset(o.dibits, 0, BURST_FIRST);
     std::memset(o.dibits + BURST_LAST + 1U, 0, SLOT_SYM - BURST_LAST - 1U);
     o.type = tr.type;
@@ -342,9 +360,12 @@ private:
       // chance in the data of a burst now and then)
       Train tr = find_train(dib, n, k_exp - 1U, k_exp + 1U);
       if (tr.k < 0) tr = find_train(dib, n, k_exp - MARGIN, k_exp + MARGIN, 3U, 0U);
+      // nothing: a weak one, on the very symbol and with the last one's rotation
+      const bool weak = tr.k < 0;
+      if (weak) tr = find_train(dib, n, k_exp, k_exp, 8U, 4U, (int)m_last_rot);
       if (tr.k >= 0) {
         const float t_slot = t0 - (float)(BURST_FIRST - MARGIN) * SPS + (float)(tr.k - (int)k_exp) * SPS;
-        got = emit(t_slot, tr.type);
+        got = emit(t_slot, tr.type, weak);
       }
     }
     if (got) {
@@ -386,7 +407,7 @@ private:
   Cf2 m_rot{0.0f, 0.0f};
   uint32_t m_base = 0, m_w = 0, m_due = 0, m_grid_base = 0, m_floor_init = 0, m_bursts = 0, m_windows = 0;
   uint16_t m_idle = 0, m_nosync = 0;
-  uint8_t m_hop = 0;
+  uint8_t m_hop = 0, m_last_rot = 0;
   bool m_track = false;
   TetraBurst m_out = {};
   Sink m_sink = nullptr;

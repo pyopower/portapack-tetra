@@ -51,7 +51,7 @@ struct tetra_dv_status_t {
     uint32_t alloc_seq;        // incremented by each one
     uint32_t alloc_hz;         // its carrier (0 = not computable: no SYSINFO yet)
     uint32_t alloc_gssi;
-    uint8_t alloc_um, alloc_ts, alloc_enc;   // usage marker, timeslots (bit 3 = TN1), end-to-end encrypted
+    uint8_t alloc_um, alloc_ts, alloc_enc;   // usage marker, timeslots (bit 3 = TN1); 0 clear, 1 encrypted or data, 2 not said
     // M0 -> M4, read at the next retune: keep the cell (scrambling code) instead of waiting for a BSCH, and the
     // call being followed (its usage marker is the only one played; its group is known before any D-SETUP there)
     volatile uint8_t retune_keep_cell;
@@ -98,7 +98,8 @@ struct tetra_dv_status_t {
     uint32_t slot_gssi[4], slot_party[4];
     uint8_t slot_priv[4];
     uint16_t resel;            // D-NWRK-BROADCAST cell re-select parameters (4 x 4 bits, 2 dB steps)
-    volatile uint32_t filter_more[24];   // M0 -> M4: groups 9..32 of the filter (with filter_gssi)
+    static constexpr int FILTERS = 48;
+    volatile uint32_t filter_more[FILTERS - 8];   // M0 -> M4: groups 9..48 of the filter (with filter_gssi)
 
     // air interface encryption with keys the user put in /TETRA/claves.txt (M0 -> M4; keys_seq changes when they do):
     // a network's (MCC, MNC) static or common cipher key and its cipher (1..3 = TEA1..3). Nothing finds a key

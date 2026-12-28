@@ -19,3 +19,4 @@ tetra-host/dmo_tx_test
 tetra-host/dmo_oracle
 tetra-host/dmo_host
 ref/
+tetra-host/dmo_bench
